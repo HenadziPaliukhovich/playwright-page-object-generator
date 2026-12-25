@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Users</title></head>
+<body>
+  <h1>Users</h1>
+  <button>Add user</button>
+  <table id="users">
+    <thead><tr><th><input type="checkbox" aria-label="Select all"></th><th>Name</th><th>Role</th><th>Actions</th></tr></thead>
+    <tbody></tbody>
+  </table>
+  <ul>
+    <li>Report 1 <a href="/reports/1">Open</a></li>
+    <li>Report 2 <a href="/reports/2">Open</a></li>
+    <li>Report 10 <a href="/reports/10">Open</a></li>
+  </ul>
+  <nav aria-label="Pages"><a href="?page=1">1</a> <a href="?page=2">2</a> <a href="?page=10">10</a> <a href="?page=2">Next</a></nav>
+  <script>
+    const users = ['Ann', 'Anna', 'Bob', 'Joanne', 'Zoë']
+    document.querySelector('tbody').innerHTML = users.map((name) => `
+      <tr><td><input type="checkbox" name="selected" aria-label="Select"></td><td>${name}</td><td>Editor</td>
+      <td><a href="#edit">Edit</a> <button data-testid="delete-btn">Delete</button></td></tr>`).join('')
+  </script>
+</body>
+</html>

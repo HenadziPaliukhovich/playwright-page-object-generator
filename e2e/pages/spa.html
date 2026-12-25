@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Shop</title></head>
+<body>
+  <div id="root"></div>
+  <script>
+    // Like a single-page application: nothing is in the HTML, data comes from an API and ids change on every load
+    const uid = () => `:r${Math.floor(Math.random() * 1e6).toString(36)}:`
+    setTimeout(async () => {
+      const { products } = await (await fetch('/api/products')).json()
+      const [search, sort] = [uid(), uid()]
+      document.querySelector('#root').innerHTML = `
+        <header><a href="/cart">Cart (0)</a></header>
+        <main>
+          <label for="${search}">Search products</label><input id="${search}">
+          <label for="${sort}">Sort by</label><select id="${sort}"><option value="name">Name</option><option value="price">Price</option></select>
+          <div role="tablist"><div role="tab" tabindex="0" aria-selected="true">All</div><div role="tab" tabindex="0">Sale</div></div>
+          <div role="switch" tabindex="0" aria-checked="false" aria-label="In stock only" style="width:40px;height:20px;background:#ccc"></div>
+          <ul>${products.map((name) => `<li><h2>${name}</h2><button>Add to cart</button></li>`).join('')}</ul>
+        </main>`
+    }, 700)
+  </script>
+</body>
+</html>

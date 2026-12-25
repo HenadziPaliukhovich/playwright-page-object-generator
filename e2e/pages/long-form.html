@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><title>Registration</title>
+  <style>
+    .conditional { display: none } fieldset { margin: 40px 0; padding: 40px }
+    .switch input { position: absolute; opacity: 0 } .switch span { position: relative; display: inline-block; width: 200px; background: #cce }
+  </style>
+</head>
+<body>
+  <form name="registration" action="/register" method="post">
+    <input type="hidden" name="csrf" value="token">
+    <fieldset>
+      <legend>Personal data</legend>
+      <label>First name <input name="firstName" maxlength="5" required></label>
+      <label>Last name <input name="lastName"></label>
+      <label>Birthday <input type="date" name="birthday" min="1990-05-01"></label>
+      <label>Phone <input type="tel" name="phone"></label>
+      <label>Age <input type="number" name="age" min="18" max="99"></label>
+      <input type="url" placeholder="Your website">
+      <label>Meeting <input type="datetime-local" name="meeting"></label>
+      <label>Colour <input type="color" name="colour"></label>
+      <label>Rating <input type="range" name="rating" min="2" max="10" step="2"></label>
+      <label>Customer number <input name="customer" value="C-1" readonly></label>
+      <label>Referral <input name="referral" disabled></label>
+    </fieldset>
+    <fieldset>
+      <legend>Address</legend>
+      <label for="country">Country</label>
+      <select id="country" name="country"><option value="">Choose…</option><option value="fr">France</option><option value="de">Germany</option></select>
+      <label for="city">City</label>
+      <select id="city"><option disabled selected>Choose a city</option><option>Paris</option></select>
+      <label for="langs">Languages</label>
+      <select id="langs" multiple><option value="en">English</option><option value="fr">French</option></select>
+      <div class="conditional"><label>State <input name="state"></label></div>
+    </fieldset>
+    <fieldset>
+      <legend>Options</legend>
+      <label><input type="radio" name="plan" value="free"> Free</label>
+      <label><input type="radio" name="plan" value="pro"> Pro</label>
+      <label class="switch"><input type="checkbox" name="newsletter"><span>Newsletter</span></label>
+      <label>Photo <input type="file" name="photo"></label>
+      <label for="about">About "you"</label><textarea id="about" maxlength="200"></textarea>
+      <label><input type="checkbox" id="terms" required> I accept the <a href="/terms">terms</a></label>
+    </fieldset>
+    <fieldset disabled><label>Voucher <input name="voucher"></label></fieldset>
+    <button>Create account</button> <button type="reset">Clear</button>
+  </form>
+  <script>
+    document.querySelector('[name=phone]').addEventListener('input', (event) => {
+      event.target.value = event.target.value.replace(/\D/g, '').replace(/(\d{3})(?=\d)/g, '$1 ')
+    })
+  </script>
+</body>
+</html>

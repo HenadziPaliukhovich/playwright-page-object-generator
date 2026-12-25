@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><title>Account</title>
+  <style>
+    .menu { display: none } .menu.open { display: block }
+    .cookies { position: fixed; inset: auto 0 0 0; height: 80px; background: #eee }
+    .modal { visibility: hidden; position: fixed; inset: 100px; background: white } .modal.open { visibility: visible }
+  </style>
+</head>
+<body>
+  <div class="modal" role="dialog" aria-label="Rename"><label>New name <input name="newName"></label><button>Save</button><button>Cancel</button></div>
+  <nav>
+    <button aria-expanded="false" onclick="document.querySelector('.menu').classList.toggle('open')">Menu</button>
+    <div class="menu"><a href="#profile">Profile</a><a href="#logout">Log out</a></div>
+  </nav>
+  <main>
+    <button onclick="document.querySelector('.modal').classList.add('open')">Rename</button>
+    <button onclick="document.querySelector('#delete').showModal()">Delete account</button>
+    <button onclick="confirm('Export?')">Export</button>
+    <button>Save</button>
+    <details><summary>More</summary><button>Archive</button></details>
+  </main>
+  <dialog id="delete"><form method="dialog"><p>Really?</p><label>Reason <input name="reason"></label><button value="no">Cancel</button><button value="yes">Delete</button></form></dialog>
+  <div class="cookies"><button>Accept</button><button>Decline</button></div>
+</body>
+</html>
