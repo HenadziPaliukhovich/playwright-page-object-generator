@@ -31,3 +31,13 @@ export function validateLanguage(language: unknown): string | null {
     ? null
     : `Language "${language}" not supported. Use: ${LANGUAGES.join(', ')}`;
 }
+
+/** Returns the reason why a page address cannot be used, or null if it is fine. */
+export function validatePageUrl(url: unknown): string | null {
+  try {
+    if (typeof url === 'string' && /^https?:$/.test(new URL(url).protocol)) return null;
+  } catch {
+    // Same message as for other protocols
+  }
+  return 'The page address must start with http:// or https://';
+}
