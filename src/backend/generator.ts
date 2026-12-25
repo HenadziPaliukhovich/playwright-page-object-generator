@@ -1,10 +1,13 @@
 import { parse, type DefaultTreeAdapterTypes } from 'parse5';
-import type { GeneratorResult, Language, Locator } from '../shared/types.js';
+import type { GeneratorOptions, GeneratorResult, Language, Locator } from '../shared/types.js';
+import { buildExampleTest } from './example-test.js';
+import { buildFormMethods, findForms, type Form } from './forms.js';
+import { buildGuide, buildProjectFiles } from './project.js';
 
 type Node = DefaultTreeAdapterTypes.Node;
 type Element = DefaultTreeAdapterTypes.Element;
 
-interface ElementInfo {
+export interface ElementInfo {
   node: Element;
   tag: string;
   type?: string;
@@ -16,6 +19,15 @@ interface ElementInfo {
   label?: Label;
   role?: string;
   dataTestId?: string;
+  // Index of the document that contains the element: the page or one of its frames
+  index: LocatorIndex;
+  frames: string[];
+  // Not displayed when the page opens, e.g. because it is in a closed dialog
+  hidden: boolean;
+  // Ignored by getByRole, because it is hidden or has aria-hidden
+  roleHidden: boolean;
+  // Displayed, but the user cannot click on it, e.g. because something else is on top
+  covered: boolean;
 }
 
 interface Label {
@@ -25,7 +37,18 @@ interface Label {
 }
 
 // The locators of the class by name, each with the element that it was made for
-type Locators = Record<string, Locator & { element: ElementInfo }>;
+export type Locators = Record<string, Locator & { element: ElementInfo }>;
+
+/** The input cannot be used as it is; the message tells the user why. */
+export class InvalidInputError extends Error {}
+
+// Set by render-page.ts on elements that are not displayed ("hidden") or not clickable ("covered")
+export const STATE_ATTRIBUTE = 'data-pog-state';
+
+const MAX_FRAME_DEPTH = 5;
+
+// Address in the generated code if the user did not give one
+export const EXAMPLE_URL = 'https://example.com';
 
 // Elements by locator kind and the value that this kind of locator is compared with
 type LocatorIndex = Map<string, { values: Map<string, ElementInfo[]>; searchText?: string }>;
@@ -39,9 +62,23 @@ const NAMED_ROLES = new Set([
   'button', 'link', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'switch', 'checkbox', 'radio',
 ]);
 
+// Explicit roles that make any element a control
+const CONTROL_ROLES = new Set([
+  'button', 'link', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'switch', 'checkbox', 'radio',
+  'combobox', 'textbox', 'searchbox',
+]);
+
+// Tags that make a good starting point for a locator if the page has only one of them
+const LANDMARK_TAGS = new Set(['header', 'nav', 'main', 'aside', 'footer', 'dialog', 'form']);
+
+// Ids that UI libraries number anew on every page load or build
+const GENERATED_ID =
+  /^[:«_]r[\da-z]*[:»_]|^(radix-|headlessui-|mui-|ember|mat-|cdk-|react-select-|downshift-|ext-gen|gwt-uid-).*\d|[\da-f]{8}-[\da-f]{4}-/i;
+
 // Members of the generated classes that an element must not shadow
 const RESERVED_MEMBERS = new Set([
   'constructor', 'page', 'click', 'fill', 'select', 'getText', 'isVisible', 'isChecked', 'check', 'uncheck',
+  'goto',
 ]);
 
 const PYTHON_KEYWORDS = new Set([
@@ -52,7 +89,8 @@ const PYTHON_KEYWORDS = new Set([
 
 // "property" would break the @property decorators that follow it in the class body
 const PYTHON_RESERVED_MEMBERS = new Set([
-  ...PYTHON_KEYWORDS, 'property', 'page', 'click', 'fill', 'select', 'get_text', 'is_visible',
+  ...PYTHON_KEYWORDS, 'property', 'self', 'page', 'click', 'fill', 'select', 'get_text', 'is_visible',
+  'is_checked', 'check', 'uncheck', 'goto',
 ]);
 
 const CYRILLIC_TO_LATIN: Record<string, string> = {
@@ -61,7 +99,15 @@ const CYRILLIC_TO_LATIN: Record<string, string> = {
   щ: 'shch', ъ: '', ы: 'y', ь: '', э: 'e', ю: 'yu', я: 'ya', і: 'i', ї: 'yi', є: 'ye', ґ: 'g', ў: 'u',
 };
 
-export function generatePageObject(html: string, className: string, language: Language = 'typescript'): GeneratorResult {
+// Letters without a decomposed form
+const SPECIAL_LATIN: Record<string, string> = { ß: 'ss', æ: 'ae', œ: 'oe', ø: 'o', ł: 'l', đ: 'd' };
+
+export function generatePageObject(
+  html: string,
+  className: string,
+  language: Language = 'typescript',
+  { pageUrl, names = {}, exclude = [] }: GeneratorOptions = {}
+): GeneratorResult {
   const warnings: string[] = [];
 
   try {
@@ -81,60 +127,126 @@ export function generatePageObject(html: string, className: string, language: La
       warnings.push('⚠️  HTML is large (>500KB). Generation may take 10+ seconds.');
     }
 
-    const { elements, index } = extractInteractiveElements(trimmedHtml);
+    const elements = extractInteractiveElements(trimmedHtml);
 
     if (elements.length === 0) {
       warnings.push('No interactive elements found in HTML. Add buttons, inputs, or links.');
     }
 
-    const locators = generateLocators(elements, index, warnings, language);
-    const methods = generateMethods(locators, language);
-    const code = buildClass(className, locators, methods, language);
-    const exampleTest = buildExampleTest(className, locators, language);
-    const projectStructure = buildProjectStructure(className, language);
+    const all = generateLocators(elements, language, names, exclude, warnings);
+    const included = all.filter((entry) => entry.included);
+    const locators: Locators = Object.fromEntries(
+      included.map(({ base, locator, element }) => [`${base}Locator`, { ...locator, element }])
+    );
+    const memberName = (base: string) => (language === 'python' ? pythonCase(base) : `${base}Locator`);
+    const forms = findForms(locators, language);
+    const code = buildClass(className, locators, generateMethods(locators, forms, language, pageUrl), language);
+    const exampleTest = buildExampleTest(className, locators, forms, language, pageUrl);
+    const fileName = buildFileName(className, language);
+    const files = buildProjectFiles(className, fileName, code, exampleTest, language);
 
     return {
       code,
-      fileName: buildFileName(className, language),
+      fileName,
       exampleTest,
-      projectStructure,
+      projectStructure: buildGuide(files, language),
+      files,
       elementCount: elements.length,
-      locatorsGenerated: Object.keys(locators).length,
-      locators: Object.entries(locators).map(([name, { element, ...locator }]) => ({
-        name: language === 'python' ? pythonCase(name) : name,
+      locatorsGenerated: included.length,
+      locators: included.map(({ base, locator, element }) => ({
+        name: memberName(base),
         code: renderLocator(locator, language),
         locator,
+        ...(element.hidden && { hidden: true }),
+      })),
+      elements: all.map(({ base, locator, element, id, included }) => ({
+        id,
+        name: language === 'python' ? pythonCase(base) : base,
+        code: renderLocator(locator, language),
+        included,
+        hidden: element.hidden,
       })),
       warnings,
     };
   } catch (error) {
+    if (error instanceof InvalidInputError) throw error;
     throw new Error(`Failed to generate Page Object: ${String(error)}`);
   }
 }
 
-function extractInteractiveElements(html: string): { elements: ElementInfo[]; index: LocatorIndex } {
+function extractInteractiveElements(html: string, frames: string[] = [], frameHidden = false): ElementInfo[] {
   const nodes = [...walk(parse(html))].filter(isElement);
   const labels = findLabels(nodes);
-  const elements: ElementInfo[] = [];
+  const elements: (ElementInfo | { frame: Element; hidden: boolean })[] = [];
   const index: LocatorIndex = new Map();
+  const hidden = new Set<Node>();
+  const roleHidden = new Set<Node>();
 
   nodes.forEach((node) => {
-    const info = describeElement(node, labels.get(node));
+    const parent = node.parentNode as Element;
+    if (hidden.has(parent) || isNotDisplayed(node, parent)) hidden.add(node);
+    if (hidden.has(node) || roleHidden.has(parent) || getAttr(node, 'aria-hidden') === 'true') roleHidden.add(node);
+
+    const info: ElementInfo = {
+      ...describeElement(node, labels.get(node)),
+      index,
+      frames,
+      hidden: frameHidden || hidden.has(node),
+      roleHidden: roleHidden.has(node),
+      covered: getAttr(node, STATE_ATTRIBUTE) === 'covered',
+    };
     if (isInteractive(node)) {
       elements.push(info);
+    } else if (node.tagName === 'iframe' && getAttr(node, 'srcdoc') && frames.length < MAX_FRAME_DEPTH) {
+      elements.push({ frame: node, hidden: info.hidden });
     }
 
     // Other elements are indexed as well, because locators can match them too
-    getCandidates(info, true).forEach(({ kind, indexedValue }) => {
+    const add = (kind: string, value: string) => {
       const entry = index.get(kind) ?? { values: new Map<string, ElementInfo[]>() };
-      const matches = entry.values.get(indexedValue) ?? [];
+      const matches = entry.values.get(value) ?? [];
       matches.push(info);
-      entry.values.set(indexedValue, matches);
+      entry.values.set(value, matches);
       index.set(kind, entry);
-    });
+    };
+    getCandidates(info, true).forEach(({ kind, indexedValue }) => add(kind, indexedValue));
+    getLandmarkSelectors(node).forEach((selector) => add('landmark', selector));
+    const rowRole = getRowRole(node);
+    if (rowRole) add('row', rowRole);
   });
 
-  return { elements, index };
+  return elements.flatMap((item) =>
+    'frame' in item
+      ? extractInteractiveElements(getAttr(item.frame, 'srcdoc')!, [...frames, frameSelector(item.frame, index)], item.hidden)
+      : item
+  );
+}
+
+function isNotDisplayed(el: Element, parent: Node | null): boolean {
+  return getAttr(el, 'hidden') !== undefined
+    || getAttr(el, STATE_ATTRIBUTE) === 'hidden'
+    || (el.tagName === 'dialog' && getAttr(el, 'open') === undefined)
+    || (parent?.nodeName === 'details' && el.tagName !== 'summary' && getAttr(parent as Element, 'open') === undefined)
+    || /(^|;)\s*(display\s*:\s*none|visibility\s*:\s*hidden)/i.test(getAttr(el, 'style') ?? '');
+}
+
+function frameSelector(el: Element, index: LocatorIndex): string {
+  const id = stableId(el);
+  if (id) return idSelector(id);
+  const siblings = [...walk(rootOf(el))].filter(isElement).filter((node) => node.tagName === 'iframe');
+  for (const name of ['data-testid', 'name', 'title', 'src']) {
+    const value = getAttr(el, name);
+    if (value && siblings.filter((node) => getAttr(node, name) === value).length === 1) {
+      return `iframe[${name}=${cssString(value)}]`;
+    }
+  }
+  return buildCssPath(el, index);
+}
+
+function rootOf(node: Node): Node {
+  let root = node;
+  while ('parentNode' in root && root.parentNode) root = root.parentNode;
+  return root;
 }
 
 // Yields the nodes in document order, without recursion so that deep markup is safe
@@ -155,11 +267,17 @@ export function isElement(node: Node): node is Element {
   return 'tagName' in node;
 }
 
-function getAttr(el: Element, name: string): string | undefined {
+export function getAttr(el: Element, name: string): string | undefined {
   return el.attrs.find((attr) => attr.name === name)?.value;
 }
 
-function getText(node: Node, skipContent?: (node: Node) => boolean): string {
+// The id, unless it looks like one that changes with every page load
+function stableId(el: Element): string | undefined {
+  const id = getAttr(el, 'id');
+  return id && !GENERATED_ID.test(id) ? id : undefined;
+}
+
+export function getText(node: Node, skipContent?: (node: Node) => boolean): string {
   let text = '';
   for (const child of walk(node, skipContent)) {
     if (child.nodeName === '#text') {
@@ -205,10 +323,10 @@ function getIconName(el: Element): string | undefined {
 function isInteractive(el: Element): boolean {
   if (el.tagName === 'input') return getAttr(el, 'type')?.toLowerCase() !== 'hidden';
   if (el.tagName === 'a' && getAttr(el, 'href') !== undefined) return true;
-  return ['button', 'textarea', 'select'].includes(el.tagName) || ['button', 'link'].includes(getAttr(el, 'role') ?? '');
+  return ['button', 'textarea', 'select'].includes(el.tagName) || CONTROL_ROLES.has(getAttr(el, 'role') ?? '');
 }
 
-function describeElement(el: Element, label: Label | undefined): ElementInfo {
+function describeElement(el: Element, label: Label | undefined) {
   const tag = el.tagName;
   const type = getAttr(el, 'type')?.toLowerCase();
   const isButtonInput = tag === 'input' && BUTTON_INPUT_TYPES.has(type ?? '');
@@ -235,7 +353,7 @@ function describeElement(el: Element, label: Label | undefined): ElementInfo {
     tag,
     type,
     name: getAttr(el, 'name'),
-    id: getAttr(el, 'id'),
+    id: stableId(el),
     value: getAttr(el, 'value'),
     text,
     placeholder: getAttr(el, 'placeholder'),
@@ -281,34 +399,79 @@ function findControl(labelEl: Element): Element | undefined {
   return undefined;
 }
 
-function generateLocators(elements: ElementInfo[], index: LocatorIndex, warnings: string[], language: Language): Locators {
-  const locators: Locators = {};
+interface LocatorEntry {
+  // Position of the element on the page, which stays the same when elements are renamed or excluded
+  id: number;
+  base: string;
+  locator: Locator;
+  element: ElementInfo;
+  included: boolean;
+}
+
+function generateLocators(
+  elements: ElementInfo[],
+  language: Language,
+  names: Record<number, string>,
+  exclude: number[],
+  warnings: string[]
+): LocatorEntry[] {
+  const entries: LocatorEntry[] = [];
   const usedNames = new Set<string>();
   const counters = new Map<string, number>();
   const ambiguous = new Map<string, number>();
   const unnamed: string[] = [];
+  const excluded = new Set(exclude);
+  const inRows = new Set<ElementInfo>();
+  const inEqualRows = new Set<ElementInfo>();
 
   elements.forEach((el, idx) => {
-    try {
-      const name = generateLocatorName(el, idx, usedNames, counters, language);
+    // One locator with the row as a parameter stands for this element in all rows
+    if (inRows.has(el)) return;
 
-      const { locator, matches } = generateLocator(el, index) ?? {};
-      if (locator && matches) {
-        if (matches.length > 1) {
+    const generated = generateLocator(el);
+    if (!generated) {
+      warnings.push(`Could not generate locator for element at index ${idx}`);
+      return;
+    }
+    let { locator, matches } = generated;
+    let suffix = '';
+    if (matches.length > 1) {
+      const members = inEqualRows.has(el) ? [] : findInRows(el, matches);
+      const row = members.length > 0 ? describeRow(members) : undefined;
+      members.forEach((member) => (row ? inRows : inEqualRows).add(member));
+      const scope = row ? undefined : findScope(el);
+      if (row) {
+        locator = { ...locator, row };
+        suffix = 'InRow';
+      } else if (scope) {
+        locator = scope;
+      } else {
+        if (!excluded.has(idx)) {
           const code = renderLocator(locator, language);
           ambiguous.set(code, (ambiguous.get(code) ?? 0) + 1);
-          locator.nth = matches.indexOf(el);
         }
-        if (isUnnamedControl(el)) {
-          unnamed.push(language === 'python' ? pythonCase(name) : name);
-        }
-        locators[name] = { ...locator, element: el };
-      } else {
-        warnings.push(`Could not generate locator for element at index ${idx}`);
+        locator = { ...locator, nth: matches.indexOf(el) };
       }
-    } catch (err) {
-      warnings.push(`Error generating locator for element ${idx}`);
+    } else if (!isUnnamedControl(el) && getOptions(el, true).every((option) => option.matches.length > 1)) {
+      // Once a dialog or menu opens, a hidden element with the same name would match as well
+      locator = findScope(el) ?? locator;
     }
+    if (el.frames.length > 0) locator = { ...locator, frames: el.frames };
+
+    const autoName = generateLocatorName(el, idx, suffix, usedNames, counters, language);
+    const base = names[idx] === undefined ? autoName : checkName(names[idx], language);
+    if (isUnnamedControl(el) && !excluded.has(idx)) {
+      unnamed.push(language === 'python' ? pythonCase(base) : `${base}Locator`);
+    }
+    entries.push({ id: idx, base, locator, element: el, included: !excluded.has(idx) });
+  });
+
+  const members = new Set<string>();
+  entries.filter((entry) => entry.included).forEach(({ base }) => {
+    memberNames(base, language).forEach((member) => {
+      if (members.has(member)) throw new InvalidInputError(`The name "${base}" is used by two elements. Please choose a different name.`);
+      members.add(member);
+    });
   });
 
   ambiguous.forEach((count, code) => {
@@ -316,20 +479,39 @@ function generateLocators(elements: ElementInfo[], index: LocatorIndex, warnings
   });
 
   if (unnamed.length > 0) {
-    const names = unnamed.slice(0, 5).join(', ') + (unnamed.length > 5 ? ', ...' : '');
-    warnings.push(`${unnamed.length} button(s) or link(s) have no text, label, id or test id, so they use CSS that may break when the page changes: ${names}. Add an aria-label or a data-testid.`);
+    const shown = unnamed.slice(0, 5).join(', ') + (unnamed.length > 5 ? ', ...' : '');
+    warnings.push(`${unnamed.length} button(s) or link(s) have no text, label, id or test id, so they use CSS that may break when the page changes: ${shown}. Add an aria-label or a data-testid.`);
   }
 
-  return locators;
+  return entries;
 }
 
-function generateLocatorName(el: ElementInfo, idx: number, usedNames: Set<string>, counters: Map<string, number>, language: Language): string {
-  // The first attribute that yields a usable identifier wins
-  const sources = [el.dataTestId, el.id, el.name, el.placeholder, el.text.slice(0, 25), el.label?.text];
-  let base = sources.map((source) => camelCase(source)).find((name) => name) || `element${idx}`;
+// Name that the user chose for an element
+function checkName(name: string, language: Language): string {
+  const base = name.trim().replace(/Locator$/, '');
+  if (!/^[A-Za-z_]\w*$/.test(base)) {
+    throw new InvalidInputError(`"${name}" cannot be used as a name. Use letters, numbers and underscores, and start with a letter.`);
+  }
+  if (isReserved(base, language)) {
+    throw new InvalidInputError(`The name "${name}" is reserved. Please choose a different name.`);
+  }
+  return base;
+}
 
+function isReserved(base: string, language: Language): boolean {
   const reserved = language === 'python' ? PYTHON_RESERVED_MEMBERS : RESERVED_MEMBERS;
-  if (reserved.has(memberNames(base, language)[0])) {
+  return reserved.has(memberNames(base, language)[0]);
+}
+
+function generateLocatorName(
+  el: ElementInfo, idx: number, suffix: string, usedNames: Set<string>, counters: Map<string, number>, language: Language
+): string {
+  // The first attribute that yields a usable identifier wins
+  const name = el.type === 'radio' && el.name && el.value ? `${el.name} ${el.value}` : el.name;
+  const sources = [el.dataTestId, el.id, name, el.placeholder, el.text.slice(0, 25), el.label?.text];
+  let base = (sources.map((source) => camelCase(source)).find((name) => name) || `element${idx}`) + suffix;
+
+  if (isReserved(base, language)) {
     base += 'Element';
   }
 
@@ -343,28 +525,32 @@ function generateLocatorName(el: ElementInfo, idx: number, usedNames: Set<string
   }
 
   memberNames(finalBase, language).forEach((member) => usedNames.add(member));
-  return finalBase + 'Locator';
+  return finalBase;
 }
 
 // Class members that an element adds: a getter and a locator function, or a single Python property
-function memberNames(base: string, language: Language): string[] {
+export function memberNames(base: string, language: Language): string[] {
   return language === 'python' ? [snakeCase(base)] : [base, `${base}Locator`];
 }
 
 // Picks the first candidate that matches only this element, or the preferred one if none does
-function generateLocator(el: ElementInfo, index: LocatorIndex): { locator: Locator; matches: ElementInfo[] } | null {
+function generateLocator(el: ElementInfo): { locator: Locator; matches: ElementInfo[] } | null {
+  const options = getOptions(el);
+  const unique = options.find(({ matches }) => matches.length === 1);
   if (isUnnamedControl(el)) {
-    const candidates = getCandidates(el).map(({ kind, indexedValue, locator }) => ({
-      locator,
-      matches: index.get(kind)!.values.get(indexedValue)!,
-    }));
-    return candidates.find(({ matches }) => matches.length === 1)
-      ?? { locator: { method: 'locator', value: buildCssPath(el.node, index) }, matches: [el] };
+    return unique ?? { locator: { method: 'locator', value: buildCssPath(el.node, el.index) }, matches: [el] };
   }
+  return unique ?? options[0] ?? null;
+}
 
-  const options = getCandidates(el).map(({ kind, indexedValue, locator }) => {
-    const entry = index.get(kind)!;
-    const matches = entry.values.get(indexedValue)!;
+// Possible locators of an element with the elements that each of them matches when the page opens, or at any time
+function getOptions(el: ElementInfo, includeHidden = false): { locator: Locator; matches: ElementInfo[] }[] {
+  return getCandidates(el).map(({ kind, indexedValue, locator }) => {
+    const entry = el.index.get(kind)!;
+    let matches = entry.values.get(indexedValue)!;
+    if (locator.method === 'getByRole' && !el.roleHidden && !includeHidden) {
+      matches = matches.filter((match) => !match.roleHidden);
+    }
 
     // These locators match substrings and ignore case unless they are exact
     if (locator.method !== 'getByTestId' && locator.method !== 'locator') {
@@ -376,8 +562,83 @@ function generateLocator(el: ElementInfo, index: LocatorIndex): { locator: Locat
     }
     return { locator, matches };
   });
+}
 
-  return options.find(({ matches }) => matches.length === 1) ?? options[0] ?? null;
+// CSS selectors for a part of the page such as a dialog, first by its kind and then also by its name
+function getLandmarkSelectors(el: Element): string[] {
+  const role = getAttr(el, 'role') ?? '';
+  const selector = ['dialog', 'alertdialog'].includes(role) ? `[role="${role}"]` : LANDMARK_TAGS.has(el.tagName) && el.tagName;
+  if (!selector) return [];
+  const names = ['name', 'aria-label'].filter((name) => getAttr(el, name));
+  return [selector, ...names.map((name) => `${selector}[${name}=${cssString(getAttr(el, name)!)}]`)];
+}
+
+function getRowRole(el: Element): 'row' | 'listitem' | undefined {
+  const role = getAttr(el, 'role') ?? { tr: 'row', li: 'listitem' }[el.tagName];
+  return role === 'row' || role === 'listitem' ? role : undefined;
+}
+
+function* ancestors(el: Element): Generator<Element> {
+  let node = el.parentNode;
+  while (node && isElement(node)) {
+    yield node;
+    node = node.parentNode;
+  }
+}
+
+// The only table row or list item around an element
+function rowOf({ node }: ElementInfo): Element | undefined {
+  const rows = [...ancestors(node)].filter(getRowRole);
+  return rows.length === 1 ? rows[0] : undefined;
+}
+
+// Finds the matches that are in table rows or list items like the element, if each of them has its own
+function findInRows(el: ElementInfo, matches: ElementInfo[]): ElementInfo[] {
+  const row = rowOf(el);
+  if (!row || el.hidden) return [];
+  const members = matches.filter((match) => {
+    const other = rowOf(match);
+    return other && getRowRole(other) === getRowRole(row);
+  });
+  return members.length > 1 && new Set(members.map(rowOf)).size === members.length ? members : [];
+}
+
+// Finds a text that tells one of the rows apart from all others, or undefined if they have the same texts
+function describeRow(members: ElementInfo[]): Locator['row'] {
+  const role = getRowRole(rowOf(members[0])!)!;
+  const allRows = members[0].index.get('row')!.values.get(role)!
+    .map(({ node }) => ({ node, text: getText(node).toLowerCase() }));
+  for (const member of members) {
+    const row = rowOf(member)!;
+    const text = [...walk(row)]
+      .filter((node) => node.nodeName === '#text')
+      .map((node) => getText(node))
+      .find((value) => value && !allRows.some((other) => other.node !== row && other.text.includes(value.toLowerCase())));
+    if (text) return { role, text };
+  }
+  return undefined;
+}
+
+// Looks for the closest ancestor that is easy to locate and in which a candidate matches only this element
+function findScope(el: ElementInfo): Locator | undefined {
+  const isOnly = (kind: string, value: string) => el.index.get(kind)?.values.get(value)?.length === 1;
+  const options = getOptions(el, true);
+
+  for (const ancestor of ancestors(el.node)) {
+    const id = stableId(ancestor);
+    const testId = getAttr(ancestor, 'data-testid');
+    let scope: string | undefined;
+    if (testId && isOnly('getByTestId:', testId)) scope = `[data-testid=${cssString(testId)}]`;
+    else if (id && isOnly('locator:', idSelector(id))) scope = idSelector(id);
+    else scope = getLandmarkSelectors(ancestor).find((selector) => isOnly('landmark', selector));
+    if (!scope) continue;
+
+    const found = options.find(({ matches }) =>
+      matches.every((match) => match === el || ![...ancestors(match.node)].includes(ancestor))
+    );
+    if (found) return { ...found.locator, scope };
+  }
+  return undefined;
 }
 
 // Buttons and links, usually with just an icon, that offer nothing better than CSS
@@ -391,7 +652,7 @@ function buildCssPath(el: Element, index: LocatorIndex): string {
   const path: string[] = [];
   let node = el;
   while (node.tagName !== 'body') {
-    const id = getAttr(node, 'id');
+    const id = stableId(node);
     if (id && index.get('locator:')?.values.get(idSelector(id))?.length === 1) {
       path.unshift(idSelector(id));
       return path.join(' > ');
@@ -467,146 +728,106 @@ function getCandidates(el: ElementInfo, all = false): { kind: string; indexedVal
   return candidates;
 }
 
-function renderLocator(locator: Locator, language: Language): string {
-  const nth = locator.nth === undefined ? '' : `.nth(${locator.nth})`;
+export function renderLocator(locator: Locator, language: Language): string {
+  const steps = (locator.frames ?? []).map((frame) => renderCall('frameLocator', frame, {}, language));
+  if (locator.scope) {
+    steps.push(renderCall('locator', locator.scope, {}, language));
+  }
+  if (locator.row) {
+    // The text of the row is a parameter of the generated member
+    steps.push(language === 'python'
+      ? `get_by_role("${locator.row.role}").filter(has_text=row_text)`
+      : `getByRole('${locator.row.role}').filter({ hasText: rowText })`);
+  }
+  steps.push(renderCall(locator.method, locator.value, locator, language));
+  if (locator.nth !== undefined) {
+    steps.push(`nth(${locator.nth})`);
+  }
+  return steps.join('.');
+}
 
+function renderCall(method: string, text: string, { role, exact }: Pick<Locator, 'role' | 'exact'>, language: Language): string {
+  const value = quote(text, language);
   if (language === 'python') {
-    const value = JSON.stringify(locator.value);
-    const args = locator.role ? `"${locator.role}", name=${value}` : value;
-    const exact = locator.exact ? ', exact=True' : '';
-    return `${snakeCase(locator.method)}(${args}${exact})${nth}`;
+    const args = role ? `"${role}", name=${value}` : value;
+    return `${snakeCase(method)}(${args}${exact ? ', exact=True' : ''})`;
   }
 
-  const value = `'${escapeString(locator.value)}'`;
-  const options = [locator.role && `name: ${value}`, locator.exact && 'exact: true'].filter(Boolean).join(', ');
-  const args = [locator.role ? `'${locator.role}'` : value, options && `{ ${options} }`].filter(Boolean).join(', ');
-  return `${locator.method}(${args})${nth}`;
+  const options = [role && `name: ${value}`, exact && 'exact: true'].filter(Boolean).join(', ');
+  const args = [role ? `'${role}'` : value, options && `{ ${options} }`].filter(Boolean).join(', ');
+  return `${method}(${args})`;
 }
 
-function generateMethods(locators: Locators, language: Language = 'typescript'): string[] {
-  if (language === 'python') return generatePythonMethods();
-  if (language === 'javascript') return generateJavaScriptMethods(locators);
-  return generateTypeScriptMethods(locators);
-}
+function generateMethods(locators: Locators, forms: Form[], language: Language, pageUrl: string = EXAMPLE_URL): string[] {
+  const formMethods = buildFormMethods(forms, language);
+  if (language === 'python') {
+    return [
+      `    def goto(self, url=${quote(pageUrl, language)}):`,
+      `        self.page.goto(url)`,
+      ``,
+      ...formMethods,
+      ...generatePythonMethods(),
+    ];
+  }
 
-function generateTypeScriptMethods(locators: Locators): string[] {
   const methods: string[] = [];
   const locatorCount = Object.keys(locators).length;
-
-  // Only generate individual getters for small-medium page objects
-  if (locatorCount <= 100) {
-    Object.entries(locators).forEach(([name]) => {
-      const getterName = name.replace(/Locator$/, '');
-      methods.push(
-        `  get ${getterName}() {`,
-        `    return this.${name}();`,
-        `  }`,
-        ``
-      );
-    });
-  }
-
-  // Common action methods (always included)
-  methods.push(
-    `  async click(locatorFn: () => any) {`,
-    `    await locatorFn().click();`,
-    `  }`,
-    ``,
-    `  async fill(locatorFn: () => any, value: string) {`,
-    `    await locatorFn().fill(value);`,
-    `  }`,
-    ``,
-    `  async select(locatorFn: () => any, value: string) {`,
-    `    await locatorFn().selectOption(value);`,
-    `  }`,
-    ``,
-    `  async getText(locatorFn: () => any) {`,
-    `    return await locatorFn().textContent();`,
-    `  }`,
-    ``,
-    `  async isVisible(locatorFn: () => any) {`,
-    `    return await locatorFn().isVisible();`,
-    `  }`,
-    ``,
-    `  async isChecked(locatorFn: () => any) {`,
-    `    return await locatorFn().isChecked();`,
-    `  }`,
-    ``,
-    `  async check(locatorFn: () => any) {`,
-    `    await locatorFn().check();`,
-    `  }`,
-    ``,
-    `  async uncheck(locatorFn: () => any) {`,
-    `    await locatorFn().uncheck();`,
-    `  }`
-  );
-
   // Add warning for very large page objects
   if (locatorCount > 100) {
-    methods.unshift(
+    methods.push(
       `  // Note: This Page Object has ${locatorCount} locators. Consider splitting into multiple classes.`,
       ``
     );
   }
+  methods.push(
+    `  async goto(url = ${quote(pageUrl, language)}) {`,
+    `    await this.page.goto(url);`,
+    `  }`,
+    ``
+  );
 
-  return methods;
-}
-
-function generateJavaScriptMethods(locators: Locators): string[] {
-  // Same as TypeScript but without type annotations
-  const methods: string[] = [];
-  const locatorCount = Object.keys(locators).length;
-
+  // Only generate individual getters for small-medium page objects
   if (locatorCount <= 100) {
-    Object.entries(locators).forEach(([name]) => {
+    Object.entries(locators).filter(([, locator]) => !locator.row).forEach(([name]) => {
       const getterName = name.replace(/Locator$/, '');
       methods.push(`  get ${getterName}() {`, `    return this.${name}();`, `  }`, ``);
     });
   }
 
-  methods.push(
-    `  async click(locatorFn) {`,
-    `    await locatorFn().click();`,
-    `  }`,
-    ``,
-    `  async fill(locatorFn, value) {`,
-    `    await locatorFn().fill(value);`,
-    `  }`,
-    ``,
-    `  async select(locatorFn, value) {`,
-    `    await locatorFn().selectOption(value);`,
-    `  }`,
-    ``,
-    `  async getText(locatorFn) {`,
-    `    return await locatorFn().textContent();`,
-    `  }`,
-    ``,
-    `  async isVisible(locatorFn) {`,
-    `    return await locatorFn().isVisible();`,
-    `  }`
-  );
-
+  methods.push(...formMethods, ...generateScriptMethods(language));
   return methods;
+}
+
+// Common action methods of TypeScript and JavaScript classes, which differ only in the type annotations
+function generateScriptMethods(language: Language): string[] {
+  const target = language === 'typescript' ? 'locatorFn: () => any' : 'locatorFn';
+  const value = language === 'typescript' ? 'value: string' : 'value';
+  const method = (name: string, args: string, body: string) => [`  async ${name}(${args}) {`, `    ${body}`, `  }`, ``];
+  return [
+    ...method('click', target, 'await locatorFn().click();'),
+    ...method('fill', `${target}, ${value}`, 'await locatorFn().fill(value);'),
+    ...method('select', `${target}, ${value}`, 'await locatorFn().selectOption(value);'),
+    ...method('getText', target, 'return await locatorFn().textContent();'),
+    ...method('isVisible', target, 'return await locatorFn().isVisible();'),
+    ...method('isChecked', target, 'return await locatorFn().isChecked();'),
+    ...method('check', target, 'await locatorFn().check();'),
+    ...method('uncheck', target, 'await locatorFn().uncheck();'),
+  ].slice(0, -1);
 }
 
 function generatePythonMethods(): string[] {
   // Elements are properties returning a Locator, so helpers take the Locator itself
+  const method = (name: string, args: string, body: string) => [`    def ${name}(self, ${args}):`, `        ${body}`, ``];
   return [
-    `    async def click(self, locator):`,
-    `        await locator.click()`,
-    ``,
-    `    async def fill(self, locator, value):`,
-    `        await locator.fill(value)`,
-    ``,
-    `    async def select(self, locator, value):`,
-    `        await locator.select_option(value)`,
-    ``,
-    `    async def get_text(self, locator):`,
-    `        return await locator.text_content()`,
-    ``,
-    `    async def is_visible(self, locator):`,
-    `        return await locator.is_visible()`
-  ];
+    ...method('click', 'locator', 'locator.click()'),
+    ...method('fill', 'locator, value', 'locator.fill(value)'),
+    ...method('select', 'locator, value', 'locator.select_option(value)'),
+    ...method('get_text', 'locator', 'return locator.text_content()'),
+    ...method('is_visible', 'locator', 'return locator.is_visible()'),
+    ...method('is_checked', 'locator', 'return locator.is_checked()'),
+    ...method('check', 'locator', 'locator.check()'),
+    ...method('uncheck', 'locator', 'locator.uncheck()'),
+  ].slice(0, -1);
 }
 
 function buildClass(className: string, locators: Locators, methods: string[], language: Language = 'typescript'): string {
@@ -619,7 +840,7 @@ function buildTypeScriptClass(className: string, locators: Locators, methods: st
   let code = `import { Page } from '@playwright/test';\n\nexport class ${className} {\n  constructor(private page: Page) {}\n\n`;
 
   const locatorLines = Object.entries(locators).map(
-    ([name, locator]) => `  ${name} = () => this.page.${renderLocator(locator, 'typescript')};`
+    ([name, locator]) => `  ${name} = (${locator.row ? 'rowText: string | RegExp' : ''}) => this.page.${renderLocator(locator, 'typescript')};`
   );
   code += locatorLines.join('\n');
   code += '\n\n';
@@ -630,10 +851,10 @@ function buildTypeScriptClass(className: string, locators: Locators, methods: st
 }
 
 function buildJavaScriptClass(className: string, locators: Locators, methods: string[]): string {
-  let code = `const { Page } = require('@playwright/test');\n\nclass ${className} {\n  constructor(page) {\n    this.page = page;\n  }\n\n`;
+  let code = `class ${className} {\n  constructor(page) {\n    this.page = page;\n  }\n\n`;
 
   const locatorLines = Object.entries(locators).map(
-    ([name, locator]) => `  ${name} = () => this.page.${renderLocator(locator, 'javascript')};`
+    ([name, locator]) => `  ${name} = (${locator.row ? 'rowText' : ''}) => this.page.${renderLocator(locator, 'javascript')};`
   );
   code += locatorLines.join('\n');
   code += '\n\n';
@@ -644,11 +865,14 @@ function buildJavaScriptClass(className: string, locators: Locators, methods: st
 }
 
 function buildPythonClass(className: string, locators: Locators, methods: string[]): string {
-  let code = `from playwright.async_api import Page\n\nclass ${className}:\n    def __init__(self, page: Page):\n        self.page = page\n\n`;
+  let code = `from playwright.sync_api import Page\n\nclass ${className}:\n    def __init__(self, page: Page):\n        self.page = page\n\n`;
 
-  const locatorLines = Object.entries(locators).map(
-    ([name, locator]) => `    @property\n    def ${pythonCase(name)}(self):\n        return self.page.${renderLocator(locator, 'python')}`
-  );
+  const locatorLines = Object.entries(locators).map(([name, locator]) => {
+    const definition = locator.row
+      ? `    def ${pythonCase(name)}(self, row_text):`
+      : `    @property\n    def ${pythonCase(name)}(self):`;
+    return `${definition}\n        return self.page.${renderLocator(locator, 'python')}`;
+  });
   code += locatorLines.join('\n\n');
   code += '\n\n';
   code += methods.join('\n');
@@ -656,11 +880,11 @@ function buildPythonClass(className: string, locators: Locators, methods: string
   return code;
 }
 
-function pythonCase(str: string): string {
+export function pythonCase(str: string): string {
   return snakeCase(str.replace(/Locator$/, ''));
 }
 
-function snakeCase(str: string): string {
+export function snakeCase(str: string): string {
   return str
     .replace(/([A-Z])/g, '_$1')
     .toLowerCase()
@@ -668,7 +892,7 @@ function snakeCase(str: string): string {
 }
 
 // File name of the class, avoiding modules that cannot be imported (e.g. "import.py")
-function pythonModuleName(className: string): string {
+export function pythonModuleName(className: string): string {
   const name = snakeCase(className);
   return PYTHON_KEYWORDS.has(name) ? `${name}_page` : name;
 }
@@ -678,156 +902,13 @@ function buildFileName(className: string, language: Language): string {
   return `${className}.${language === 'javascript' ? 'js' : 'ts'}`;
 }
 
-function buildExampleTest(className: string, locators: Locators, language: Language = 'typescript'): string {
-  if (language === 'python') return buildPythonTest(className, locators);
-  if (language === 'javascript') return buildJavaScriptTest(className, locators);
-  return buildTypeScriptTest(className, locators);
-}
-
-function buildTypeScriptTest(className: string, locators: Locators): string {
-  const lines: string[] = [];
-  const locatorNames = Object.keys(locators);
-  const firstLocatorName = locatorNames[0];
-  const secondLocatorName = locatorNames[1];
-
-  lines.push(`import { test, expect } from '@playwright/test';`);
-  lines.push(`import { ${className} } from '../pages/${className}';`, ``);
-
-  lines.push(`// Test file example for ${className}`);
-  lines.push(`// Replace 'https://example.com' with your actual page URL`, ``);
-
-  lines.push(`test.describe('${className}', () => {`);
-  lines.push(`  let page${className}: ${className};`, ``);
-
-  lines.push(`  test.beforeEach(async ({ page }) => {`);
-  lines.push(`    // Navigate to your page`);
-  lines.push(`    await page.goto('https://example.com');`);
-  lines.push(`    page${className} = new ${className}(page);`);
-  lines.push(`  });`, ``);
-
-  lines.push(`  test('should display page elements', async () => {`);
-  lines.push(`    // Verify key elements are visible`);
-  if (firstLocatorName) {
-    lines.push(`    await expect(page${className}.${firstLocatorName}()).toBeVisible();`);
-  }
-  if (secondLocatorName) {
-    lines.push(`    await expect(page${className}.${secondLocatorName}()).toBeVisible();`);
-  }
-  lines.push(`  });`, ``);
-
-  if (firstLocatorName) {
-    const examples = buildInteractionExamples(locators[firstLocatorName].element, `page${className}`, firstLocatorName);
-    examples.forEach(([title, ...body]) => {
-      lines.push(`  test('${title}', async () => {`, ...body.map((line) => `    ${line}`), `  });`, ``);
-    });
-  }
-  lines.pop();
-  lines.push(`});`);
-
-  return lines.join('\n');
-}
-
-// Values that the browser accepts for inputs with a fixed format
-const SAMPLE_VALUES: Record<string, string> = {
-  color: '#336699',
-  date: '2025-01-31',
-  'datetime-local': '2025-01-31T12:30',
-  email: 'user@example.com',
-  month: '2025-01',
-  number: '1',
-  tel: '+1 555 0100',
-  time: '12:30',
-  url: 'https://example.com',
-  week: '2025-W05',
-};
-
-// Example tests that suit the type of the element: a title followed by the lines of the test
-function buildInteractionExamples(el: ElementInfo, page: string, name: string): string[][] {
-  const target = `${page}.${name}`;
-
-  if (el.role === 'button' || el.role === 'link') {
-    const examples = [['should click the element', `await ${page}.click(${target});`]];
-    const text = getText(el.node);
-    if (text && text === el.text) {
-      examples.push([
-        'should verify text content',
-        `await expect(${target}()).toContainText('${escapeString(text.slice(0, 50).trim())}');`,
-      ]);
-    }
-    return examples;
-  }
-  if (el.type === 'checkbox' || el.type === 'radio') {
-    return [['should check the option', `await ${page}.check(${target});`, `await expect(${target}()).toBeChecked();`]];
-  }
-  if (el.tag === 'select') {
-    return [[
-      'should select an option',
-      `await expect(${target}()).toBeEnabled();`,
-      `// Replace 'value' with one of the options`,
-      `// await ${page}.select(${target}, 'value');`,
-    ]];
-  }
-  if (el.tag === 'textarea' || (el.tag === 'input' && el.type !== 'file' && el.type !== 'range')) {
-    const value = SAMPLE_VALUES[(el.tag === 'input' && el.type) || ''] ?? 'test value';
-    return [['should fill the field', `await ${page}.fill(${target}, '${value}');`, `await expect(${target}()).toHaveValue('${value}');`]];
-  }
-  return [['should be enabled', `await expect(${target}()).toBeEnabled();`]];
-}
-
-function buildJavaScriptTest(className: string, locators: Locators): string {
-  const firstLocatorName = Object.keys(locators)[0];
-  const lines = [
-    `const { test, expect } = require('@playwright/test');`,
-    `const ${className} = require('../pages/${className}');`,
-    ``,
-    `test.describe('${className}', () => {`,
-    `  let page${className};`,
-    ``,
-    `  test.beforeEach(async ({ page }) => {`,
-    `    await page.goto('https://example.com');`,
-    `    page${className} = new ${className}(page);`,
-    `  });`,
-    ``,
-    `  test('should display elements', async () => {`,
-    ...(firstLocatorName ? [`    await expect(page${className}.${firstLocatorName}()).toBeVisible();`] : []),
-    `  });`,
-    `});`,
-  ];
-  return lines.join('\n');
-}
-
-function buildPythonTest(className: string, locators: Locators): string {
-  const firstLocatorName = Object.keys(locators)[0];
-  const lines = [
-    `import pytest`,
-    `from playwright.async_api import async_playwright`,
-    `from pages.${pythonModuleName(className)} import ${className}`,
-    ``,
-    `@pytest.mark.asyncio`,
-    `async def test_page_elements():`,
-    `    async with async_playwright() as p:`,
-    `        browser = await p.chromium.launch()`,
-    `        page = await browser.new_page()`,
-    `        await page.goto('https://example.com')`,
-    `        page_obj = ${className}(page)`,
-    ``,
-    ...(firstLocatorName
-      ? [
-          `        # Test element visibility`,
-          `        assert await page_obj.is_visible(page_obj.${pythonCase(firstLocatorName)})`,
-          ``,
-        ]
-      : []),
-    `        await browser.close()`,
-  ];
-  return lines.join('\n');
-}
-
-function camelCase(str: string | undefined): string {
+export function camelCase(str: string | undefined): string {
   if (!str) return '';
   return str
+    .replace(/([a-z\d])([A-Z])/g, '$1 $2')
     .toLowerCase()
     .replace(/[\u0400-\u04ff]/g, (c) => CYRILLIC_TO_LATIN[c] ?? ' ')
+    .replace(/[ßæœøłđ]/g, (c) => SPECIAL_LATIN[c])
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .split(/[^a-z0-9]+/)
@@ -841,6 +922,11 @@ function cssString(str: string): string {
   return `"${str.replace(/["\\]/g, '\\$&').replace(/\n/g, '\\a ')}"`;
 }
 
+// Text as a string literal of the language
+export function quote(str: string, language: Language): string {
+  return language === 'python' ? JSON.stringify(str) : `'${escapeString(str)}'`;
+}
+
 function escapeString(str: string): string {
   return str
     .replace(/\\/g, '\\\\')
@@ -848,153 +934,4 @@ function escapeString(str: string): string {
     .replace(/\n/g, '\\n')
     .replace(/\r/g, '\\r')
     .replace(/\t/g, '\\t');
-}
-
-function buildProjectStructure(className: string, language: Language = 'typescript'): string {
-  if (language === 'python') {
-    return buildPythonProjectStructure(className);
-  }
-  if (language === 'javascript') {
-    return buildJavaScriptProjectStructure(className);
-  }
-  return buildTypeScriptProjectStructure(className);
-}
-
-function buildTypeScriptProjectStructure(className: string): string {
-  const lines: string[] = [];
-
-  lines.push('# 📁 Recommended Project Structure\n');
-  lines.push('```');
-  lines.push('my-test-project/');
-  lines.push('├── pages/');
-  lines.push(`│   ├── ${className}.ts          ← Save your generated class here`);
-  lines.push('│   ├── LoginPage.ts             (other page objects)');
-  lines.push('│   └── HeaderComponent.ts');
-  lines.push('├── tests/');
-  lines.push(`│   ├── ${className}.spec.ts    ← Save test file here`);
-  lines.push('│   ├── login.spec.ts');
-  lines.push('│   └── navigation.spec.ts');
-  lines.push('├── playwright.config.ts');
-  lines.push('├── package.json');
-  lines.push('└── tsconfig.json');
-  lines.push('```\n');
-
-  lines.push('## 📋 Quick Setup\n');
-
-  lines.push('### 1. Create Project Folders\n');
-  lines.push('```bash');
-  lines.push('mkdir -p my-test-project/{pages,tests}');
-  lines.push('cd my-test-project');
-  lines.push('```\n');
-
-  lines.push('### 2. Initialize Playwright Project\n');
-  lines.push('```bash');
-  lines.push('npm init -y');
-  lines.push('npm install --save-dev @playwright/test typescript ts-node @types/node');
-  lines.push('npx playwright install');
-  lines.push('```\n');
-
-  lines.push('### 3. Create Configuration Files\n');
-
-  lines.push('**tsconfig.json:**');
-  lines.push('```json');
-  lines.push('{');
-  lines.push('  "compilerOptions": {');
-  lines.push('    "target": "ES2020",');
-  lines.push('    "module": "commonjs",');
-  lines.push('    "lib": ["ES2020"],');
-  lines.push('    "strict": true,');
-  lines.push('    "esModuleInterop": true');
-  lines.push('  }');
-  lines.push('}');
-  lines.push('```\n');
-
-  lines.push('**playwright.config.ts:**');
-  lines.push('```typescript');
-  lines.push('import { defineConfig } from "@playwright/test";');
-  lines.push('');
-  lines.push('export default defineConfig({');
-  lines.push('  testDir: "./tests",');
-  lines.push('  use: {');
-  lines.push('    baseURL: "https://your-website.com",');
-  lines.push('    screenshot: "only-on-failure",');
-  lines.push('    video: "retain-on-failure"');
-  lines.push('  }');
-  lines.push('});');
-  lines.push('```\n');
-
-  lines.push('### 4. Add Generated Files\n');
-  lines.push(`1. Save generated class to: \`pages/${className}.ts\``);
-  lines.push(`2. Save test file to: \`tests/${className}.spec.ts\``);
-  lines.push('3. Update baseURL in playwright.config.ts\n');
-
-  lines.push('### 5. Run Tests\n');
-  lines.push('```bash');
-  lines.push('npx playwright test               # Run all tests');
-  lines.push(`npx playwright test ${className}  # Run specific test`);
-  lines.push('npx playwright test --headed      # Run with browser visible');
-  lines.push('npx playwright test --debug       # Debug mode');
-  lines.push('```\n');
-
-  lines.push('## 📚 Useful Links\n');
-  lines.push('- [Playwright Documentation](https://playwright.dev)');
-  lines.push('- [Page Object Model](https://playwright.dev/docs/test-pom)');
-  lines.push('- [Running Tests](https://playwright.dev/docs/running-tests)\n');
-
-  lines.push('## 💡 Tips\n');
-  lines.push('- Import your Page Object: `import { ' + className + ' } from "../pages/' + className + '";`');
-  lines.push('- Create one Page Object per page/component');
-  lines.push('- Keep tests in tests/ and Page Objects in pages/');
-  lines.push('- Commit both to version control\n');
-
-  return lines.join('\n');
-}
-
-function buildJavaScriptProjectStructure(className: string): string {
-  const lines = [
-    '# Project Setup\n',
-    '```',
-    'my-test-project/',
-    '├── pages/',
-    `│   └── ${className}.js`,
-    '├── tests/',
-    `│   └── ${className}.spec.js`,
-    '├── package.json',
-    '└── playwright.config.js',
-    '```\n',
-    '## Quick Setup\n',
-    '```bash',
-    'npm init -y',
-    'npm install --save-dev @playwright/test',
-    'npx playwright install',
-    '```\n',
-  ];
-  return lines.join('\n');
-}
-
-function buildPythonProjectStructure(className: string): string {
-  const lines = [
-    '# Project Setup (Python)\n',
-    '```',
-    'my-test-project/',
-    '├── pages/',
-    `│   └── ${pythonModuleName(className)}.py`,
-    '├── tests/',
-    `│   └── test_${pythonModuleName(className)}.py`,
-    '├── requirements.txt',
-    '└── pytest.ini',
-    '```\n',
-    '## Quick Setup\n',
-    '```bash',
-    'python -m venv venv',
-    'source venv/bin/activate  # On Windows: venv\\Scripts\\activate',
-    'pip install playwright pytest pytest-asyncio',
-    'playwright install',
-    '```\n',
-    '## Run Tests\n',
-    '```bash',
-    'python -m pytest tests/',
-    '```\n',
-  ];
-  return lines.join('\n');
 }

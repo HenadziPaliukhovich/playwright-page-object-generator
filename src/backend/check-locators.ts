@@ -1,7 +1,7 @@
 import { parse, serialize } from 'parse5';
-import { chromium, type Browser, type Locator as PlaywrightLocator, type Page } from 'playwright';
+import { chromium, type Browser, type FrameLocator, type LaunchOptions, type Locator as PlaywrightLocator, type Page } from 'playwright';
 import type { GeneratedLocator, Locator, LocatorCheck } from '../shared/types.js';
-import { isElement, walk } from './generator.js';
+import { getAttr, isElement, STATE_ATTRIBUTE, walk } from './generator.js';
 
 const LAUNCH_TIMEOUT_MS = 10_000;
 const CHECK_TIMEOUT_MS = 15_000;
@@ -27,9 +27,9 @@ export async function checkLocators(html: string, locators: GeneratedLocator[]):
   }
 }
 
-async function launchBrowser(): Promise<Browser> {
+export async function launchBrowser(options: LaunchOptions = {}): Promise<Browser> {
   try {
-    return await chromium.launch({ timeout: LAUNCH_TIMEOUT_MS });
+    return await chromium.launch({ timeout: LAUNCH_TIMEOUT_MS, ...options });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (message.includes("Executable doesn't exist")) {
@@ -50,10 +50,15 @@ async function countMatches(browser: Browser, html: string, locators: GeneratedL
   const context = await browser.newContext({ javaScriptEnabled: false, offline: true });
   const page = await context.newPage();
   await page.route('**/*', (route) => route.abort('aborted'));
-  await page.setContent(prepareHtml(html), { waitUntil: 'domcontentloaded' });
+  await page.setContent(prepareHtml(html), { waitUntil: 'load' });
 
   return Promise.all(
-    locators.map(async ({ name, code, locator }) => ({ name, code, count: await toPlaywright(page, locator).count() }))
+    locators.map(async ({ name, code, locator, hidden }) => ({
+      name,
+      code,
+      count: await toPlaywright(page, locator, hidden).count(),
+      ...(hidden && { hidden }),
+    }))
   );
 }
 
@@ -63,19 +68,30 @@ function prepareHtml(html: string): string {
   for (const node of walk(document)) {
     if (!isElement(node)) continue;
     if (node.tagName === 'noscript') node.childNodes = [];
+    // The stylesheets that hide these elements are not loaded here
+    if (getAttr(node, STATE_ATTRIBUTE) === 'hidden') node.attrs.push({ name: 'hidden', value: '' });
+    const frame = node.tagName === 'iframe' && node.attrs.find((attr) => attr.name === 'srcdoc');
+    if (frame) frame.value = prepareHtml(frame.value);
     if (node.tagName === 'meta') node.attrs = node.attrs.filter((attr) => attr.name !== 'http-equiv');
   }
   return serialize(document);
 }
 
-function toPlaywright(page: Page, { method, value, role, exact, nth }: Locator): PlaywrightLocator {
+function toPlaywright(
+  page: Page, { method, value, role, exact, nth, frames = [], scope, row }: Locator, includeHidden?: boolean
+): PlaywrightLocator {
+  let root: Page | FrameLocator | PlaywrightLocator = page;
+  for (const frame of frames) root = root.frameLocator(frame);
+  if (scope) root = root.locator(scope);
+  if (row) root = root.getByRole(row.role, { includeHidden }).filter({ hasText: row.text });
+
   let locator: PlaywrightLocator;
   if (method === 'getByRole') {
-    locator = page.getByRole(role as Parameters<Page['getByRole']>[0], { name: value, exact });
+    locator = root.getByRole(role as Parameters<Page['getByRole']>[0], { name: value, exact, includeHidden });
   } else if (method === 'getByTestId' || method === 'locator') {
-    locator = page[method](value);
+    locator = root[method](value);
   } else {
-    locator = page[method](value, { exact });
+    locator = root[method](value, { exact });
   }
   return nth === undefined ? locator : locator.nth(nth);
 }
