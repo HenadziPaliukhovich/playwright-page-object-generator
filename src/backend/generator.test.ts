@@ -254,3 +254,47 @@ describe('element coverage', () => {
     expect(properties.save).toBe(`page.get_by_role('button', name='Save', exact=True)`);
   });
 });
+
+describe('icon-only buttons and links', () => {
+  it('uses the image alt, the SVG title or the title as the name', () => {
+    const { typescript, locators, properties } = generateAndCheck(`
+      <button title="Close"><svg><path d="M0 0"/></svg></button>
+      <button title="Ignored"><img alt="Logo" /></button>
+      <a href="/"><svg><title>Home</title></svg></a>`);
+
+    expect(typescript.warnings).toEqual([]);
+    expect(locators).toEqual({
+      closeLocator: 'page.getByRole("button", {"name":"Close"})',
+      logoLocator: 'page.getByRole("button", {"name":"Logo"})',
+      homeLocator: 'page.getByRole("link", {"name":"Home"})',
+    });
+    expect(properties.close).toBe(`page.get_by_role('button', name='Close')`);
+  });
+
+  it('falls back to scoped CSS with a warning', () => {
+    const { typescript, python, locators } = generateAndCheck(`
+      <a href="/cart"><svg></svg></a>
+      <div id="toolbar"><p><button><svg></svg></button><button><svg></svg></button></p></div>
+      <main><button><svg></svg></button></main>`);
+
+    expect(Object.values(locators)).toEqual([
+      'page.locator("a[href=\\"/cart\\"]")',
+      'page.locator("#toolbar > p > button:nth-of-type(1)")',
+      'page.locator("#toolbar > p > button:nth-of-type(2)")',
+      'page.locator("body > main > button")',
+    ]);
+    expect(typescript.warnings).toHaveLength(1);
+    expect(typescript.warnings[0]).toContain('4 button(s) or link(s)');
+    expect(typescript.warnings[0]).toContain('element0Locator, element1Locator');
+    expect(python.warnings[0]).toContain('element0, element1');
+  });
+});
+
+describe('setup guide', () => {
+  it('runs the tests with a command that exists after "npm init -y"', () => {
+    const { projectStructure } = generatePageObject(LOGIN_FORM, 'LoginPage');
+
+    expect(projectStructure).toContain('npx playwright test LoginPage');
+    expect(projectStructure).not.toMatch(/npm (run )?test/);
+  });
+});

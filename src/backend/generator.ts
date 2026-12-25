@@ -1,19 +1,11 @@
 import { parse, type DefaultTreeAdapterTypes } from 'parse5';
-import type { GeneratorResult } from '../shared/types.js';
+import type { GeneratorResult, Language, Locator } from '../shared/types.js';
 
 type Node = DefaultTreeAdapterTypes.Node;
 type Element = DefaultTreeAdapterTypes.Element;
-type Language = 'typescript' | 'python' | 'javascript';
-
-interface Locator {
-  method: 'getByTestId' | 'getByLabel' | 'getByRole' | 'getByPlaceholder' | 'getByText' | 'locator';
-  value: string;
-  role?: string;
-  exact?: boolean;
-  nth?: number;
-}
 
 interface ElementInfo {
+  node: Element;
   tag: string;
   type?: string;
   name?: string;
@@ -31,6 +23,9 @@ interface Label {
   // Includes the content of nested controls, which Playwright treats as part of the label
   fullText: string;
 }
+
+// The locators of the class by name, each with the element that it was made for
+type Locators = Record<string, Locator & { element: ElementInfo }>;
 
 // Elements by locator kind and the value that this kind of locator is compared with
 type LocatorIndex = Map<string, { values: Map<string, ElementInfo[]>; searchText?: string }>;
@@ -105,6 +100,11 @@ export function generatePageObject(html: string, className: string, language: La
       projectStructure,
       elementCount: elements.length,
       locatorsGenerated: Object.keys(locators).length,
+      locators: Object.entries(locators).map(([name, { element, ...locator }]) => ({
+        name: language === 'python' ? pythonCase(name) : name,
+        code: renderLocator(locator, language),
+        locator,
+      })),
       warnings,
     };
   } catch (error) {
@@ -138,12 +138,12 @@ function extractInteractiveElements(html: string): { elements: ElementInfo[]; in
 }
 
 // Yields the nodes in document order, without recursion so that deep markup is safe
-function* walk(root: Node, skipTags?: Set<string>): Generator<Node> {
+export function* walk(root: Node, skipContent?: (node: Node) => boolean): Generator<Node> {
   const stack = [root];
   while (stack.length > 0) {
     const node = stack.pop()!;
     yield node;
-    if ('childNodes' in node && !(node !== root && skipTags?.has(node.nodeName))) {
+    if ('childNodes' in node && !(node !== root && skipContent?.(node))) {
       for (let i = node.childNodes.length - 1; i >= 0; i--) {
         stack.push(node.childNodes[i]);
       }
@@ -151,7 +151,7 @@ function* walk(root: Node, skipTags?: Set<string>): Generator<Node> {
   }
 }
 
-function isElement(node: Node): node is Element {
+export function isElement(node: Node): node is Element {
   return 'tagName' in node;
 }
 
@@ -159,14 +159,47 @@ function getAttr(el: Element, name: string): string | undefined {
   return el.attrs.find((attr) => attr.name === name)?.value;
 }
 
-function getText(node: Node, skipTags?: Set<string>): string {
+function getText(node: Node, skipContent?: (node: Node) => boolean): string {
   let text = '';
-  for (const child of walk(node, skipTags)) {
+  for (const child of walk(node, skipContent)) {
     if (child.nodeName === '#text') {
       text += (child as DefaultTreeAdapterTypes.TextNode).value;
     }
   }
   return text.replace(/\s+/g, ' ').trim();
+}
+
+// Name that an element gets from its content, including icons, or else from a title
+function getContentName(el: Element): string {
+  let name = '';
+  let childTitle = '';
+  for (const node of walk(el, (child) => isElement(child) && (isHidden(child) || getIconName(child) !== undefined))) {
+    if (node.nodeName === '#text') {
+      name += (node as DefaultTreeAdapterTypes.TextNode).value;
+    } else if (isElement(node) && node !== el && !isHidden(node)) {
+      name += getIconName(node) ?? '';
+      childTitle ||= getAttr(node, 'title')?.trim() ?? '';
+    }
+  }
+  return [name, childTitle, getAttr(el, 'title') ?? ''].map((text) => text.replace(/\s+/g, ' ').trim()).find(Boolean) ?? '';
+}
+
+function isHidden(el: Element): boolean {
+  return ['style', 'script', 'noscript'].includes(el.tagName)
+    || getAttr(el, 'aria-hidden') === 'true'
+    || getAttr(el, 'hidden') !== undefined;
+}
+
+// Name of an element that replaces its content, or undefined if the content counts
+function getIconName(el: Element): string | undefined {
+  const label = getAttr(el, 'aria-label')?.trim();
+  if (label) return label;
+  if (el.tagName === 'img') return getAttr(el, 'alt') ?? '';
+  if (el.tagName === 'svg') {
+    const title = el.childNodes.find((child) => child.nodeName === 'title');
+    return title ? getText(title) : '';
+  }
+  return undefined;
 }
 
 function isInteractive(el: Element): boolean {
@@ -189,12 +222,16 @@ function describeElement(el: Element, label: Label | undefined): ElementInfo {
   let text = '';
   if (isButtonInput) {
     const defaultText = { submit: 'Submit', reset: 'Reset', image: 'Submit' }[type!] ?? '';
-    text = (type === 'image' ? getAttr(el, 'alt') : getAttr(el, 'value')) ?? defaultText;
-  } else if (isInteractive(el) ? tag !== 'select' && tag !== 'textarea' : NAMED_ROLES.has(role ?? '')) {
-    text = getText(el);
+    text = type === 'image'
+      ? getAttr(el, 'alt') || getAttr(el, 'title') || defaultText
+      : getAttr(el, 'value') ?? defaultText;
+  } else if (tag !== 'select' && tag !== 'textarea') {
+    if (NAMED_ROLES.has(role ?? '')) text = getContentName(el);
+    else if (isInteractive(el)) text = getText(el);
   }
 
   return {
+    node: el,
     tag,
     type,
     name: getAttr(el, 'name'),
@@ -226,7 +263,7 @@ function findLabels(nodes: Element[]): Map<Element, Label> {
   nodes.filter((el) => el.tagName === 'label').forEach((labelEl) => {
     const target = getAttr(labelEl, 'for');
     const control = target === undefined ? findControl(labelEl) : byId.get(target);
-    const text = getText(labelEl, LABELABLE_TAGS);
+    const text = getText(labelEl, (node) => LABELABLE_TAGS.has(node.nodeName));
     if (control && text && LABELABLE_TAGS.has(control.tagName) && !labels.has(control)) {
       labels.set(control, { text, fullText: getText(labelEl) });
     }
@@ -244,11 +281,12 @@ function findControl(labelEl: Element): Element | undefined {
   return undefined;
 }
 
-function generateLocators(elements: ElementInfo[], index: LocatorIndex, warnings: string[], language: Language): Record<string, Locator> {
-  const locators: Record<string, Locator> = {};
+function generateLocators(elements: ElementInfo[], index: LocatorIndex, warnings: string[], language: Language): Locators {
+  const locators: Locators = {};
   const usedNames = new Set<string>();
   const counters = new Map<string, number>();
   const ambiguous = new Map<string, number>();
+  const unnamed: string[] = [];
 
   elements.forEach((el, idx) => {
     try {
@@ -261,7 +299,10 @@ function generateLocators(elements: ElementInfo[], index: LocatorIndex, warnings
           ambiguous.set(code, (ambiguous.get(code) ?? 0) + 1);
           locator.nth = matches.indexOf(el);
         }
-        locators[name] = locator;
+        if (isUnnamedControl(el)) {
+          unnamed.push(language === 'python' ? pythonCase(name) : name);
+        }
+        locators[name] = { ...locator, element: el };
       } else {
         warnings.push(`Could not generate locator for element at index ${idx}`);
       }
@@ -273,6 +314,11 @@ function generateLocators(elements: ElementInfo[], index: LocatorIndex, warnings
   ambiguous.forEach((count, code) => {
     warnings.push(`${count} locator(s) use ${code} with a position (nth), because it matches several elements. A data-testid would be more stable.`);
   });
+
+  if (unnamed.length > 0) {
+    const names = unnamed.slice(0, 5).join(', ') + (unnamed.length > 5 ? ', ...' : '');
+    warnings.push(`${unnamed.length} button(s) or link(s) have no text, label, id or test id, so they use CSS that may break when the page changes: ${names}. Add an aria-label or a data-testid.`);
+  }
 
   return locators;
 }
@@ -307,6 +353,15 @@ function memberNames(base: string, language: Language): string[] {
 
 // Picks the first candidate that matches only this element, or the preferred one if none does
 function generateLocator(el: ElementInfo, index: LocatorIndex): { locator: Locator; matches: ElementInfo[] } | null {
+  if (isUnnamedControl(el)) {
+    const candidates = getCandidates(el).map(({ kind, indexedValue, locator }) => ({
+      locator,
+      matches: index.get(kind)!.values.get(indexedValue)!,
+    }));
+    return candidates.find(({ matches }) => matches.length === 1)
+      ?? { locator: { method: 'locator', value: buildCssPath(el.node, index) }, matches: [el] };
+  }
+
   const options = getCandidates(el).map(({ kind, indexedValue, locator }) => {
     const entry = index.get(kind)!;
     const matches = entry.values.get(indexedValue)!;
@@ -323,6 +378,35 @@ function generateLocator(el: ElementInfo, index: LocatorIndex): { locator: Locat
   });
 
   return options.find(({ matches }) => matches.length === 1) ?? options[0] ?? null;
+}
+
+// Buttons and links, usually with just an icon, that offer nothing better than CSS
+function isUnnamedControl(el: ElementInfo): boolean {
+  return (el.role === 'button' || el.role === 'link')
+    && !(el.dataTestId || el.label || el.text || el.placeholder || el.id || el.name);
+}
+
+// Position of an element below the closest ancestor with a unique id, or else below the body
+function buildCssPath(el: Element, index: LocatorIndex): string {
+  const path: string[] = [];
+  let node = el;
+  while (node.tagName !== 'body') {
+    const id = getAttr(node, 'id');
+    if (id && index.get('locator:')?.values.get(idSelector(id))?.length === 1) {
+      path.unshift(idSelector(id));
+      return path.join(' > ');
+    }
+    const parent = node.parentNode as Element;
+    const sameTag = parent.childNodes.filter((child) => child.nodeName === node.nodeName);
+    const position = sameTag.length > 1 ? `:nth-of-type(${sameTag.indexOf(node) + 1})` : '';
+    path.unshift(node.tagName.replace(/[^\w-]/g, '\\$&') + position);
+    node = parent;
+  }
+  return ['body', ...path].join(' > ');
+}
+
+function idSelector(id: string): string {
+  return /^[a-zA-Z_][\w-]*$/.test(id) ? `#${id}` : `[id=${cssString(id)}]`;
 }
 
 // Possible locators in order of preference; the least reliable ones only if nothing else fits, unless "all" is set
@@ -359,8 +443,7 @@ function getCandidates(el: ElementInfo, all = false): { kind: string; indexedVal
 
   // 6. Fallback: use ID or name
   if (el.id) {
-    const isSimpleId = /^[a-zA-Z_][\w-]*$/.test(el.id);
-    add({ method: 'locator', value: isSimpleId ? `#${el.id}` : `[id=${cssString(el.id)}]` });
+    add({ method: 'locator', value: idSelector(el.id) });
   }
 
   if (el.name) {
@@ -371,7 +454,12 @@ function getCandidates(el: ElementInfo, all = false): { kind: string; indexedVal
     }
   }
 
-  // 7. Last resort: CSS selector by tag
+  // 7. Last resort: CSS selector by link target or tag
+  const href = el.tag === 'a' && getAttr(el.node, 'href');
+  if ((all || candidates.length === 0) && href) {
+    add({ method: 'locator', value: `a[href=${cssString(href)}]` });
+  }
+
   if ((all || candidates.length === 0) && (el.type || el.tag === 'input')) {
     add({ method: 'locator', value: el.type ? `${el.tag}[type=${cssString(el.type)}]` : 'input:not([type])' });
   }
@@ -395,13 +483,13 @@ function renderLocator(locator: Locator, language: Language): string {
   return `${locator.method}(${args})${nth}`;
 }
 
-function generateMethods(locators: Record<string, Locator>, language: Language = 'typescript'): string[] {
+function generateMethods(locators: Locators, language: Language = 'typescript'): string[] {
   if (language === 'python') return generatePythonMethods();
   if (language === 'javascript') return generateJavaScriptMethods(locators);
   return generateTypeScriptMethods(locators);
 }
 
-function generateTypeScriptMethods(locators: Record<string, Locator>): string[] {
+function generateTypeScriptMethods(locators: Locators): string[] {
   const methods: string[] = [];
   const locatorCount = Object.keys(locators).length;
 
@@ -464,7 +552,7 @@ function generateTypeScriptMethods(locators: Record<string, Locator>): string[] 
   return methods;
 }
 
-function generateJavaScriptMethods(locators: Record<string, Locator>): string[] {
+function generateJavaScriptMethods(locators: Locators): string[] {
   // Same as TypeScript but without type annotations
   const methods: string[] = [];
   const locatorCount = Object.keys(locators).length;
@@ -521,13 +609,13 @@ function generatePythonMethods(): string[] {
   ];
 }
 
-function buildClass(className: string, locators: Record<string, Locator>, methods: string[], language: Language = 'typescript'): string {
+function buildClass(className: string, locators: Locators, methods: string[], language: Language = 'typescript'): string {
   if (language === 'python') return buildPythonClass(className, locators, methods);
   if (language === 'javascript') return buildJavaScriptClass(className, locators, methods);
   return buildTypeScriptClass(className, locators, methods);
 }
 
-function buildTypeScriptClass(className: string, locators: Record<string, Locator>, methods: string[]): string {
+function buildTypeScriptClass(className: string, locators: Locators, methods: string[]): string {
   let code = `import { Page } from '@playwright/test';\n\nexport class ${className} {\n  constructor(private page: Page) {}\n\n`;
 
   const locatorLines = Object.entries(locators).map(
@@ -541,7 +629,7 @@ function buildTypeScriptClass(className: string, locators: Record<string, Locato
   return code;
 }
 
-function buildJavaScriptClass(className: string, locators: Record<string, Locator>, methods: string[]): string {
+function buildJavaScriptClass(className: string, locators: Locators, methods: string[]): string {
   let code = `const { Page } = require('@playwright/test');\n\nclass ${className} {\n  constructor(page) {\n    this.page = page;\n  }\n\n`;
 
   const locatorLines = Object.entries(locators).map(
@@ -555,7 +643,7 @@ function buildJavaScriptClass(className: string, locators: Record<string, Locato
   return code;
 }
 
-function buildPythonClass(className: string, locators: Record<string, Locator>, methods: string[]): string {
+function buildPythonClass(className: string, locators: Locators, methods: string[]): string {
   let code = `from playwright.async_api import Page\n\nclass ${className}:\n    def __init__(self, page: Page):\n        self.page = page\n\n`;
 
   const locatorLines = Object.entries(locators).map(
@@ -590,13 +678,13 @@ function buildFileName(className: string, language: Language): string {
   return `${className}.${language === 'javascript' ? 'js' : 'ts'}`;
 }
 
-function buildExampleTest(className: string, locators: Record<string, Locator>, language: Language = 'typescript'): string {
+function buildExampleTest(className: string, locators: Locators, language: Language = 'typescript'): string {
   if (language === 'python') return buildPythonTest(className, locators);
   if (language === 'javascript') return buildJavaScriptTest(className, locators);
   return buildTypeScriptTest(className, locators);
 }
 
-function buildTypeScriptTest(className: string, locators: Record<string, Locator>): string {
+function buildTypeScriptTest(className: string, locators: Locators): string {
   const lines: string[] = [];
   const locatorNames = Object.keys(locators);
   const firstLocatorName = locatorNames[0];
@@ -627,29 +715,66 @@ function buildTypeScriptTest(className: string, locators: Record<string, Locator
   }
   lines.push(`  });`, ``);
 
-  lines.push(`  test('should interact with elements', async () => {`);
-  lines.push(`    // Example: Click an element`);
   if (firstLocatorName) {
-    lines.push(`    await page${className}.click(page${className}.${firstLocatorName});`);
+    const examples = buildInteractionExamples(locators[firstLocatorName].element, `page${className}`, firstLocatorName);
+    examples.forEach(([title, ...body]) => {
+      lines.push(`  test('${title}', async () => {`, ...body.map((line) => `    ${line}`), `  });`, ``);
+    });
   }
-  if (firstLocatorName) {
-    lines.push(`    // Example: Fill a field`);
-    lines.push(`    // await page${className}.fill(page${className}.${firstLocatorName}, 'test value');`);
-  }
-  lines.push(`  });`, ``);
-
-  lines.push(`  test('should verify text content', async () => {`);
-  if (firstLocatorName) {
-    lines.push(`    const text = await page${className}.getText(page${className}.${firstLocatorName});`);
-    lines.push(`    expect(text).toBeTruthy();`);
-  }
-  lines.push(`  });`);
+  lines.pop();
   lines.push(`});`);
 
   return lines.join('\n');
 }
 
-function buildJavaScriptTest(className: string, locators: Record<string, Locator>): string {
+// Values that the browser accepts for inputs with a fixed format
+const SAMPLE_VALUES: Record<string, string> = {
+  color: '#336699',
+  date: '2025-01-31',
+  'datetime-local': '2025-01-31T12:30',
+  email: 'user@example.com',
+  month: '2025-01',
+  number: '1',
+  tel: '+1 555 0100',
+  time: '12:30',
+  url: 'https://example.com',
+  week: '2025-W05',
+};
+
+// Example tests that suit the type of the element: a title followed by the lines of the test
+function buildInteractionExamples(el: ElementInfo, page: string, name: string): string[][] {
+  const target = `${page}.${name}`;
+
+  if (el.role === 'button' || el.role === 'link') {
+    const examples = [['should click the element', `await ${page}.click(${target});`]];
+    const text = getText(el.node);
+    if (text && text === el.text) {
+      examples.push([
+        'should verify text content',
+        `await expect(${target}()).toContainText('${escapeString(text.slice(0, 50).trim())}');`,
+      ]);
+    }
+    return examples;
+  }
+  if (el.type === 'checkbox' || el.type === 'radio') {
+    return [['should check the option', `await ${page}.check(${target});`, `await expect(${target}()).toBeChecked();`]];
+  }
+  if (el.tag === 'select') {
+    return [[
+      'should select an option',
+      `await expect(${target}()).toBeEnabled();`,
+      `// Replace 'value' with one of the options`,
+      `// await ${page}.select(${target}, 'value');`,
+    ]];
+  }
+  if (el.tag === 'textarea' || (el.tag === 'input' && el.type !== 'file' && el.type !== 'range')) {
+    const value = SAMPLE_VALUES[(el.tag === 'input' && el.type) || ''] ?? 'test value';
+    return [['should fill the field', `await ${page}.fill(${target}, '${value}');`, `await expect(${target}()).toHaveValue('${value}');`]];
+  }
+  return [['should be enabled', `await expect(${target}()).toBeEnabled();`]];
+}
+
+function buildJavaScriptTest(className: string, locators: Locators): string {
   const firstLocatorName = Object.keys(locators)[0];
   const lines = [
     `const { test, expect } = require('@playwright/test');`,
@@ -671,7 +796,7 @@ function buildJavaScriptTest(className: string, locators: Record<string, Locator
   return lines.join('\n');
 }
 
-function buildPythonTest(className: string, locators: Record<string, Locator>): string {
+function buildPythonTest(className: string, locators: Locators): string {
   const firstLocatorName = Object.keys(locators)[0];
   const lines = [
     `import pytest`,
@@ -805,10 +930,10 @@ function buildTypeScriptProjectStructure(className: string): string {
 
   lines.push('### 5. Run Tests\n');
   lines.push('```bash');
-  lines.push('npm test                          # Run all tests');
-  lines.push(`npm run test -- ${className}      # Run specific test`);
-  lines.push('npm run test -- --headed          # Run with browser visible');
-  lines.push('npm run test -- --debug           # Debug mode');
+  lines.push('npx playwright test               # Run all tests');
+  lines.push(`npx playwright test ${className}  # Run specific test`);
+  lines.push('npx playwright test --headed      # Run with browser visible');
+  lines.push('npx playwright test --debug       # Debug mode');
   lines.push('```\n');
 
   lines.push('## 📚 Useful Links\n');

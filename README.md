@@ -28,6 +28,7 @@ That's it! Copy, paste, and use in your Playwright tests.
 - Prefers `getByTestId()`, `getByLabel()` and `getByRole()`; falls back to placeholder, text, ID and name
 - Recognises `<label for>`, wrapping `<label>`, `aria-label` and `aria-labelledby`
 - Adds `exact` matching, or a position (`nth`) with a warning, when several elements match
+- Names icon-only buttons and links by image `alt`, SVG `<title>` or `title`; without any of these, uses a scoped CSS selector with a warning
 - Handles elements without IDs gracefully
 - Escapes special characters properly
 
@@ -37,6 +38,10 @@ That's it! Copy, paste, and use in your Playwright tests.
 - Includes common helper methods (click, fill, select, getText, isVisible, etc.)
 - Clean, readable code structure
 - Example test showing how to use it
+
+### Locator Check
+- **Check Locators** opens the pasted HTML in Chromium and counts the elements that each locator matches: 1 is right, 0 or several is a problem
+- Runs without scripts and network access; your live website is not visited, so run your tests against the real page as well
 
 ### User-Friendly UI
 - Built-in help explaining what everything does
@@ -65,6 +70,9 @@ cd playwright-page-object-generator
 
 # Install dependencies
 npm install
+
+# Install Chromium for the locator check (once)
+npx playwright install chromium
 
 # Start the app
 npm run dev
@@ -126,6 +134,23 @@ test('successful login', async ({ page }) => {
 });
 ```
 
+### Command Line
+
+```bash
+# From a file: creates pages/login_page.py
+npm run generate -- page.html --name LoginPage --lang python --out pages
+
+# From stdin: creates LoginPage.ts in the current directory
+cat page.html | npm run generate -- --name LoginPage
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--name` | Class name (required) |
+| `--lang` | `typescript` (default), `javascript` or `python` |
+| `--out` | Directory for the file, created if missing (default: current directory) |
+| `--force` | Overwrite an existing file; without it the command fails |
+
 ## 💡 Why This Matters for QA
 
 ### For Manual QA Learning Automation
@@ -144,7 +169,7 @@ The generator handles all common interactive elements:
 - **Checkboxes and radio buttons**
 - **Elements with `role="button"` or `role="link"`**
 
-Icon-only buttons and links without a label, `data-testid`, `id` or `name` are reported in a warning.
+Icon-only buttons and links without any name, `data-testid` or `id` get a CSS locator and a warning.
 
 ## ⚙️ Technical Details
 
@@ -152,13 +177,14 @@ Icon-only buttons and links without a label, `data-testid`, `id` or `name` are r
 - **Frontend:** React 18 + TypeScript + Vite (fast dev server)
 - **Backend:** Express.js + Node.js (simple, lightweight)
 - **Parsing:** parse5
+- **Locator check:** Playwright with Chromium
 - **Locators:** Playwright best practices built-in
 
 ### Privacy & Security
 - ✅ **All processing is local** — pasted HTML is not sent anywhere
 - ✅ **Runs on your machine** — the backend listens on 127.0.0.1 only
 - ✅ **"Fetch" loads public pages only** — http/https, up to 5 MB; for localhost or intranet pages, paste the HTML
-- ✅ **HTML is parsed safely** — not executed, just analyzed
+- ✅ **HTML is parsed safely** — its scripts are never executed, and the locator check blocks all network requests
 
 ## 📖 Help & Documentation
 
@@ -175,7 +201,7 @@ Icon-only buttons and links without a label, `data-testid`, `id` or `name` are r
 # Type checking
 npm run type-check
 
-# Run tests (the Python output is checked with python3)
+# Run tests (needs python3 and Chromium, see Installation)
 npm test
 
 # Build for production
@@ -204,11 +230,15 @@ src/
 │   │   └── Help.css
 │   └── main.tsx
 ├── backend/
-│   ├── server.ts                  (Express app)
+│   ├── server.ts                  (Starts the backend)
+│   ├── app.ts                     (Express app)
+│   ├── check-locators.ts          (Locator check in Chromium)
 │   ├── fetch-html.ts              (URL loading)
 │   └── generator.ts               (Core logic)
-└── shared/
-    └── types.ts                   (Shared TypeScript types)
+├── shared/
+│   ├── types.ts                   (Shared TypeScript types)
+│   └── validation.ts              (Class name and language checks)
+└── cli.ts                         (Command line)
 ```
 
 ## 🎓 Learning Resources
