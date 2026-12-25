@@ -289,3 +289,12 @@ describe('icon-only buttons and links', () => {
     expect(python.warnings[0]).toContain('element0, element1');
   });
 });
+
+describe('setup guide', () => {
+  it('runs the tests with a command that exists after "npm init -y"', () => {
+    const { projectStructure } = generatePageObject(LOGIN_FORM, 'LoginPage');
+
+    expect(projectStructure).toContain('npx playwright test LoginPage');
+    expect(projectStructure).not.toMatch(/npm (run )?test/);
+  });
+});

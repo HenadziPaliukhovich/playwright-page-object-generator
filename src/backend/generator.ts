@@ -715,29 +715,66 @@ function buildTypeScriptTest(className: string, locators: Locators): string {
   }
   lines.push(`  });`, ``);
 
-  lines.push(`  test('should interact with elements', async () => {`);
-  lines.push(`    // Example: Click an element`);
   if (firstLocatorName) {
-    lines.push(`    await page${className}.click(page${className}.${firstLocatorName});`);
+    const examples = buildInteractionExamples(locators[firstLocatorName].element, `page${className}`, firstLocatorName);
+    examples.forEach(([title, ...body]) => {
+      lines.push(`  test('${title}', async () => {`, ...body.map((line) => `    ${line}`), `  });`, ``);
+    });
   }
-  if (firstLocatorName) {
-    lines.push(`    // Example: Fill a field`);
-    lines.push(`    // await page${className}.fill(page${className}.${firstLocatorName}, 'test value');`);
-  }
-  lines.push(`  });`, ``);
-
-  lines.push(`  test('should verify text content', async () => {`);
-  if (firstLocatorName) {
-    lines.push(`    const text = await page${className}.getText(page${className}.${firstLocatorName});`);
-    lines.push(`    expect(text).toBeTruthy();`);
-  }
-  lines.push(`  });`);
+  lines.pop();
   lines.push(`});`);
 
   return lines.join('\n');
 }
 
-function buildJavaScriptTest(className: string, locators: Record<string, Locator>): string {
+// Values that the browser accepts for inputs with a fixed format
+const SAMPLE_VALUES: Record<string, string> = {
+  color: '#336699',
+  date: '2025-01-31',
+  'datetime-local': '2025-01-31T12:30',
+  email: 'user@example.com',
+  month: '2025-01',
+  number: '1',
+  tel: '+1 555 0100',
+  time: '12:30',
+  url: 'https://example.com',
+  week: '2025-W05',
+};
+
+// Example tests that suit the type of the element: a title followed by the lines of the test
+function buildInteractionExamples(el: ElementInfo, page: string, name: string): string[][] {
+  const target = `${page}.${name}`;
+
+  if (el.role === 'button' || el.role === 'link') {
+    const examples = [['should click the element', `await ${page}.click(${target});`]];
+    const text = getText(el.node);
+    if (text && text === el.text) {
+      examples.push([
+        'should verify text content',
+        `await expect(${target}()).toContainText('${escapeString(text.slice(0, 50).trim())}');`,
+      ]);
+    }
+    return examples;
+  }
+  if (el.type === 'checkbox' || el.type === 'radio') {
+    return [['should check the option', `await ${page}.check(${target});`, `await expect(${target}()).toBeChecked();`]];
+  }
+  if (el.tag === 'select') {
+    return [[
+      'should select an option',
+      `await expect(${target}()).toBeEnabled();`,
+      `// Replace 'value' with one of the options`,
+      `// await ${page}.select(${target}, 'value');`,
+    ]];
+  }
+  if (el.tag === 'textarea' || (el.tag === 'input' && el.type !== 'file' && el.type !== 'range')) {
+    const value = SAMPLE_VALUES[(el.tag === 'input' && el.type) || ''] ?? 'test value';
+    return [['should fill the field', `await ${page}.fill(${target}, '${value}');`, `await expect(${target}()).toHaveValue('${value}');`]];
+  }
+  return [['should be enabled', `await expect(${target}()).toBeEnabled();`]];
+}
+
+function buildJavaScriptTest(className: string, locators: Locators): string {
   const firstLocatorName = Object.keys(locators)[0];
   const lines = [
     `const { test, expect } = require('@playwright/test');`,
@@ -893,10 +930,10 @@ function buildTypeScriptProjectStructure(className: string): string {
 
   lines.push('### 5. Run Tests\n');
   lines.push('```bash');
-  lines.push('npm test                          # Run all tests');
-  lines.push(`npm run test -- ${className}      # Run specific test`);
-  lines.push('npm run test -- --headed          # Run with browser visible');
-  lines.push('npm run test -- --debug           # Debug mode');
+  lines.push('npx playwright test               # Run all tests');
+  lines.push(`npx playwright test ${className}  # Run specific test`);
+  lines.push('npx playwright test --headed      # Run with browser visible');
+  lines.push('npx playwright test --debug       # Debug mode');
   lines.push('```\n');
 
   lines.push('## 📚 Useful Links\n');
