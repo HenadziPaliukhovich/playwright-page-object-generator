@@ -138,12 +138,12 @@ function extractInteractiveElements(html: string): { elements: ElementInfo[]; in
 }
 
 // Yields the nodes in document order, without recursion so that deep markup is safe
-function* walk(root: Node, skipTags?: Set<string>): Generator<Node> {
+export function* walk(root: Node, skipContent?: (node: Node) => boolean): Generator<Node> {
   const stack = [root];
   while (stack.length > 0) {
     const node = stack.pop()!;
     yield node;
-    if ('childNodes' in node && !(node !== root && skipTags?.has(node.nodeName))) {
+    if ('childNodes' in node && !(node !== root && skipContent?.(node))) {
       for (let i = node.childNodes.length - 1; i >= 0; i--) {
         stack.push(node.childNodes[i]);
       }
@@ -151,7 +151,7 @@ function* walk(root: Node, skipTags?: Set<string>): Generator<Node> {
   }
 }
 
-function isElement(node: Node): node is Element {
+export function isElement(node: Node): node is Element {
   return 'tagName' in node;
 }
 
@@ -159,14 +159,47 @@ function getAttr(el: Element, name: string): string | undefined {
   return el.attrs.find((attr) => attr.name === name)?.value;
 }
 
-function getText(node: Node, skipTags?: Set<string>): string {
+function getText(node: Node, skipContent?: (node: Node) => boolean): string {
   let text = '';
-  for (const child of walk(node, skipTags)) {
+  for (const child of walk(node, skipContent)) {
     if (child.nodeName === '#text') {
       text += (child as DefaultTreeAdapterTypes.TextNode).value;
     }
   }
   return text.replace(/\s+/g, ' ').trim();
+}
+
+// Name that an element gets from its content, including icons, or else from a title
+function getContentName(el: Element): string {
+  let name = '';
+  let childTitle = '';
+  for (const node of walk(el, (child) => isElement(child) && (isHidden(child) || getIconName(child) !== undefined))) {
+    if (node.nodeName === '#text') {
+      name += (node as DefaultTreeAdapterTypes.TextNode).value;
+    } else if (isElement(node) && node !== el && !isHidden(node)) {
+      name += getIconName(node) ?? '';
+      childTitle ||= getAttr(node, 'title')?.trim() ?? '';
+    }
+  }
+  return [name, childTitle, getAttr(el, 'title') ?? ''].map((text) => text.replace(/\s+/g, ' ').trim()).find(Boolean) ?? '';
+}
+
+function isHidden(el: Element): boolean {
+  return ['style', 'script', 'noscript'].includes(el.tagName)
+    || getAttr(el, 'aria-hidden') === 'true'
+    || getAttr(el, 'hidden') !== undefined;
+}
+
+// Name of an element that replaces its content, or undefined if the content counts
+function getIconName(el: Element): string | undefined {
+  const label = getAttr(el, 'aria-label')?.trim();
+  if (label) return label;
+  if (el.tagName === 'img') return getAttr(el, 'alt') ?? '';
+  if (el.tagName === 'svg') {
+    const title = el.childNodes.find((child) => child.nodeName === 'title');
+    return title ? getText(title) : '';
+  }
+  return undefined;
 }
 
 function isInteractive(el: Element): boolean {
@@ -189,9 +222,12 @@ function describeElement(el: Element, label: Label | undefined): ElementInfo {
   let text = '';
   if (isButtonInput) {
     const defaultText = { submit: 'Submit', reset: 'Reset', image: 'Submit' }[type!] ?? '';
-    text = (type === 'image' ? getAttr(el, 'alt') : getAttr(el, 'value')) ?? defaultText;
-  } else if (isInteractive(el) ? tag !== 'select' && tag !== 'textarea' : NAMED_ROLES.has(role ?? '')) {
-    text = getText(el);
+    text = type === 'image'
+      ? getAttr(el, 'alt') || getAttr(el, 'title') || defaultText
+      : getAttr(el, 'value') ?? defaultText;
+  } else if (tag !== 'select' && tag !== 'textarea') {
+    if (NAMED_ROLES.has(role ?? '')) text = getContentName(el);
+    else if (isInteractive(el)) text = getText(el);
   }
 
   return {
@@ -227,7 +263,7 @@ function findLabels(nodes: Element[]): Map<Element, Label> {
   nodes.filter((el) => el.tagName === 'label').forEach((labelEl) => {
     const target = getAttr(labelEl, 'for');
     const control = target === undefined ? findControl(labelEl) : byId.get(target);
-    const text = getText(labelEl, LABELABLE_TAGS);
+    const text = getText(labelEl, (node) => LABELABLE_TAGS.has(node.nodeName));
     if (control && text && LABELABLE_TAGS.has(control.tagName) && !labels.has(control)) {
       labels.set(control, { text, fullText: getText(labelEl) });
     }
@@ -250,6 +286,7 @@ function generateLocators(elements: ElementInfo[], index: LocatorIndex, warnings
   const usedNames = new Set<string>();
   const counters = new Map<string, number>();
   const ambiguous = new Map<string, number>();
+  const unnamed: string[] = [];
 
   elements.forEach((el, idx) => {
     try {
@@ -261,6 +298,9 @@ function generateLocators(elements: ElementInfo[], index: LocatorIndex, warnings
           const code = renderLocator(locator, language);
           ambiguous.set(code, (ambiguous.get(code) ?? 0) + 1);
           locator.nth = matches.indexOf(el);
+        }
+        if (isUnnamedControl(el)) {
+          unnamed.push(language === 'python' ? pythonCase(name) : name);
         }
         locators[name] = { ...locator, element: el };
       } else {
@@ -274,6 +314,11 @@ function generateLocators(elements: ElementInfo[], index: LocatorIndex, warnings
   ambiguous.forEach((count, code) => {
     warnings.push(`${count} locator(s) use ${code} with a position (nth), because it matches several elements. A data-testid would be more stable.`);
   });
+
+  if (unnamed.length > 0) {
+    const names = unnamed.slice(0, 5).join(', ') + (unnamed.length > 5 ? ', ...' : '');
+    warnings.push(`${unnamed.length} button(s) or link(s) have no text, label, id or test id, so they use CSS that may break when the page changes: ${names}. Add an aria-label or a data-testid.`);
+  }
 
   return locators;
 }
@@ -308,6 +353,15 @@ function memberNames(base: string, language: Language): string[] {
 
 // Picks the first candidate that matches only this element, or the preferred one if none does
 function generateLocator(el: ElementInfo, index: LocatorIndex): { locator: Locator; matches: ElementInfo[] } | null {
+  if (isUnnamedControl(el)) {
+    const candidates = getCandidates(el).map(({ kind, indexedValue, locator }) => ({
+      locator,
+      matches: index.get(kind)!.values.get(indexedValue)!,
+    }));
+    return candidates.find(({ matches }) => matches.length === 1)
+      ?? { locator: { method: 'locator', value: buildCssPath(el.node, index) }, matches: [el] };
+  }
+
   const options = getCandidates(el).map(({ kind, indexedValue, locator }) => {
     const entry = index.get(kind)!;
     const matches = entry.values.get(indexedValue)!;
@@ -324,6 +378,35 @@ function generateLocator(el: ElementInfo, index: LocatorIndex): { locator: Locat
   });
 
   return options.find(({ matches }) => matches.length === 1) ?? options[0] ?? null;
+}
+
+// Buttons and links, usually with just an icon, that offer nothing better than CSS
+function isUnnamedControl(el: ElementInfo): boolean {
+  return (el.role === 'button' || el.role === 'link')
+    && !(el.dataTestId || el.label || el.text || el.placeholder || el.id || el.name);
+}
+
+// Position of an element below the closest ancestor with a unique id, or else below the body
+function buildCssPath(el: Element, index: LocatorIndex): string {
+  const path: string[] = [];
+  let node = el;
+  while (node.tagName !== 'body') {
+    const id = getAttr(node, 'id');
+    if (id && index.get('locator:')?.values.get(idSelector(id))?.length === 1) {
+      path.unshift(idSelector(id));
+      return path.join(' > ');
+    }
+    const parent = node.parentNode as Element;
+    const sameTag = parent.childNodes.filter((child) => child.nodeName === node.nodeName);
+    const position = sameTag.length > 1 ? `:nth-of-type(${sameTag.indexOf(node) + 1})` : '';
+    path.unshift(node.tagName.replace(/[^\w-]/g, '\\$&') + position);
+    node = parent;
+  }
+  return ['body', ...path].join(' > ');
+}
+
+function idSelector(id: string): string {
+  return /^[a-zA-Z_][\w-]*$/.test(id) ? `#${id}` : `[id=${cssString(id)}]`;
 }
 
 // Possible locators in order of preference; the least reliable ones only if nothing else fits, unless "all" is set
@@ -360,8 +443,7 @@ function getCandidates(el: ElementInfo, all = false): { kind: string; indexedVal
 
   // 6. Fallback: use ID or name
   if (el.id) {
-    const isSimpleId = /^[a-zA-Z_][\w-]*$/.test(el.id);
-    add({ method: 'locator', value: isSimpleId ? `#${el.id}` : `[id=${cssString(el.id)}]` });
+    add({ method: 'locator', value: idSelector(el.id) });
   }
 
   if (el.name) {
@@ -372,7 +454,12 @@ function getCandidates(el: ElementInfo, all = false): { kind: string; indexedVal
     }
   }
 
-  // 7. Last resort: CSS selector by tag
+  // 7. Last resort: CSS selector by link target or tag
+  const href = el.tag === 'a' && getAttr(el.node, 'href');
+  if ((all || candidates.length === 0) && href) {
+    add({ method: 'locator', value: `a[href=${cssString(href)}]` });
+  }
+
   if ((all || candidates.length === 0) && (el.type || el.tag === 'input')) {
     add({ method: 'locator', value: el.type ? `${el.tag}[type=${cssString(el.type)}]` : 'input:not([type])' });
   }
