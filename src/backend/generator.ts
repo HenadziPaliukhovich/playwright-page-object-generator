@@ -1,13 +1,48 @@
-import { load } from 'cheerio';
+import { parse, type DefaultTreeAdapterTypes } from 'parse5';
 import type { GeneratorResult } from '../shared/types.js';
 
+type Node = DefaultTreeAdapterTypes.Node;
+type Element = DefaultTreeAdapterTypes.Element;
 type Language = 'typescript' | 'python' | 'javascript';
 
 interface Locator {
   method: 'getByTestId' | 'getByLabel' | 'getByRole' | 'getByPlaceholder' | 'getByText' | 'locator';
   value: string;
   role?: string;
+  exact?: boolean;
+  nth?: number;
 }
+
+interface ElementInfo {
+  tag: string;
+  type?: string;
+  name?: string;
+  id?: string;
+  value?: string;
+  text: string;
+  placeholder?: string;
+  label?: Label;
+  role?: string;
+  dataTestId?: string;
+}
+
+interface Label {
+  text: string;
+  // Includes the content of nested controls, which Playwright treats as part of the label
+  fullText: string;
+}
+
+// Elements by locator kind and the value that this kind of locator is compared with
+type LocatorIndex = Map<string, { values: Map<string, ElementInfo[]>; searchText?: string }>;
+
+const LABELABLE_TAGS = new Set(['button', 'input', 'meter', 'output', 'progress', 'select', 'textarea']);
+
+const BUTTON_INPUT_TYPES = new Set(['submit', 'button', 'reset', 'image']);
+
+// Explicit roles whose accessible name comes from their text
+const NAMED_ROLES = new Set([
+  'button', 'link', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'switch', 'checkbox', 'radio',
+]);
 
 // Members of the generated classes that an element must not shadow
 const RESERVED_MEMBERS = new Set([
@@ -51,14 +86,13 @@ export function generatePageObject(html: string, className: string, language: La
       warnings.push('⚠️  HTML is large (>500KB). Generation may take 10+ seconds.');
     }
 
-    const $ = load(trimmedHtml);
-    const elements = extractInteractiveElements($, warnings);
+    const { elements, index } = extractInteractiveElements(trimmedHtml);
 
     if (elements.length === 0) {
       warnings.push('No interactive elements found in HTML. Add buttons, inputs, or links.');
     }
 
-    const locators = generateLocators(elements, warnings, language);
+    const locators = generateLocators(elements, index, warnings, language);
     const methods = generateMethods(locators, language);
     const code = buildClass(className, locators, methods, language);
     const exampleTest = buildExampleTest(className, locators, language);
@@ -77,84 +111,155 @@ export function generatePageObject(html: string, className: string, language: La
   }
 }
 
-function extractInteractiveElements($: any, warnings: string[]): any[] {
-  const elements: any[] = [];
-  const seen = new Set<string>();
-  const selectors = [
-    'button',
-    'input[type="text"]',
-    'input[type="email"]',
-    'input[type="password"]',
-    'input[type="checkbox"]',
-    'input[type="radio"]',
-    'input[type="number"]',
-    'input[type="date"]',
-    'input[type="search"]',
-    'input[type="file"]',
-    'input[type="url"]',
-    'textarea',
-    'select',
-    'a[href]',
-    '[role="button"]',
-    '[role="link"]',
-  ];
+function extractInteractiveElements(html: string): { elements: ElementInfo[]; index: LocatorIndex } {
+  const nodes = [...walk(parse(html))].filter(isElement);
+  const labels = findLabels(nodes);
+  const elements: ElementInfo[] = [];
+  const index: LocatorIndex = new Map();
 
-  selectors.forEach((selector) => {
-    try {
-      $(selector).each((_: number, el: any) => {
-        const $el = $(el);
-        const id = $el.attr('id');
-        const name = $el.attr('name');
-        const text = $el.text()?.trim();
-        const elementKey = `${el.name}:${id || name || text}`;
+  nodes.forEach((node) => {
+    const info = describeElement(node, labels.get(node));
+    if (isInteractive(node)) {
+      elements.push(info);
+    }
 
-        if (!seen.has(elementKey)) {
-          seen.add(elementKey);
-          elements.push({
-            tag: el.name,
-            type: $el.attr('type'),
-            name: name,
-            id: id,
-            text: text,
-            placeholder: $el.attr('placeholder'),
-            ariaLabel: $el.attr('aria-label'),
-            ariaLabelledBy: $el.attr('aria-labelledby'),
-            role: $el.attr('role'),
-            label: findLabel($, $el),
-            dataTestId: $el.attr('data-testid'),
-          });
-        }
-      });
-    } catch (err) {
-      warnings.push(`Failed to parse selector: ${selector}`);
+    // Other elements are indexed as well, because locators can match them too
+    getCandidates(info, true).forEach(({ kind, indexedValue }) => {
+      const entry = index.get(kind) ?? { values: new Map<string, ElementInfo[]>() };
+      const matches = entry.values.get(indexedValue) ?? [];
+      matches.push(info);
+      entry.values.set(indexedValue, matches);
+      index.set(kind, entry);
+    });
+  });
+
+  return { elements, index };
+}
+
+// Yields the nodes in document order, without recursion so that deep markup is safe
+function* walk(root: Node, skipTags?: Set<string>): Generator<Node> {
+  const stack = [root];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    yield node;
+    if ('childNodes' in node && !(node !== root && skipTags?.has(node.nodeName))) {
+      for (let i = node.childNodes.length - 1; i >= 0; i--) {
+        stack.push(node.childNodes[i]);
+      }
+    }
+  }
+}
+
+function isElement(node: Node): node is Element {
+  return 'tagName' in node;
+}
+
+function getAttr(el: Element, name: string): string | undefined {
+  return el.attrs.find((attr) => attr.name === name)?.value;
+}
+
+function getText(node: Node, skipTags?: Set<string>): string {
+  let text = '';
+  for (const child of walk(node, skipTags)) {
+    if (child.nodeName === '#text') {
+      text += (child as DefaultTreeAdapterTypes.TextNode).value;
+    }
+  }
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+function isInteractive(el: Element): boolean {
+  if (el.tagName === 'input') return getAttr(el, 'type')?.toLowerCase() !== 'hidden';
+  if (el.tagName === 'a' && getAttr(el, 'href') !== undefined) return true;
+  return ['button', 'textarea', 'select'].includes(el.tagName) || ['button', 'link'].includes(getAttr(el, 'role') ?? '');
+}
+
+function describeElement(el: Element, label: Label | undefined): ElementInfo {
+  const tag = el.tagName;
+  const type = getAttr(el, 'type')?.toLowerCase();
+  const isButtonInput = tag === 'input' && BUTTON_INPUT_TYPES.has(type ?? '');
+
+  let role = getAttr(el, 'role')?.trim().split(/\s+/)[0] || undefined;
+  if (!role) {
+    if (tag === 'button' || isButtonInput) role = 'button';
+    if (tag === 'a' && getAttr(el, 'href') !== undefined) role = 'link';
+  }
+
+  let text = '';
+  if (isButtonInput) {
+    const defaultText = { submit: 'Submit', reset: 'Reset', image: 'Submit' }[type!] ?? '';
+    text = (type === 'image' ? getAttr(el, 'alt') : getAttr(el, 'value')) ?? defaultText;
+  } else if (isInteractive(el) ? tag !== 'select' && tag !== 'textarea' : NAMED_ROLES.has(role ?? '')) {
+    text = getText(el);
+  }
+
+  return {
+    tag,
+    type,
+    name: getAttr(el, 'name'),
+    id: getAttr(el, 'id'),
+    value: getAttr(el, 'value'),
+    text,
+    placeholder: getAttr(el, 'placeholder'),
+    label,
+    role,
+    dataTestId: getAttr(el, 'data-testid'),
+  };
+}
+
+// Same precedence as Playwright: aria-labelledby, aria-label, then <label>
+function findLabels(nodes: Element[]): Map<Element, Label> {
+  const labels = new Map<Element, Label>();
+  const byId = new Map<string, Element>();
+  nodes.forEach((el) => {
+    const id = getAttr(el, 'id');
+    if (id && !byId.has(id)) byId.set(id, el);
+  });
+
+  nodes.forEach((el) => {
+    const labelledBy = (getAttr(el, 'aria-labelledby') ?? '').split(/\s+/).map((id) => byId.get(id)).find(Boolean);
+    const text = (labelledBy && getText(labelledBy)) || getAttr(el, 'aria-label')?.trim();
+    if (text) labels.set(el, { text, fullText: text });
+  });
+
+  nodes.filter((el) => el.tagName === 'label').forEach((labelEl) => {
+    const target = getAttr(labelEl, 'for');
+    const control = target === undefined ? findControl(labelEl) : byId.get(target);
+    const text = getText(labelEl, LABELABLE_TAGS);
+    if (control && text && LABELABLE_TAGS.has(control.tagName) && !labels.has(control)) {
+      labels.set(control, { text, fullText: getText(labelEl) });
     }
   });
 
-  return elements;
+  return labels;
 }
 
-function findLabel($: any, $el: any): string | null {
-  const id = $el.attr('id');
-  if (id) {
-    const $label = $(`label[for="${id}"]`);
-    if ($label.length > 0) {
-      const labelText = $label.text()?.trim();
-      return labelText ? labelText : null;
+function findControl(labelEl: Element): Element | undefined {
+  for (const node of walk(labelEl)) {
+    if (isElement(node) && LABELABLE_TAGS.has(node.tagName) && getAttr(node, 'type')?.toLowerCase() !== 'hidden') {
+      return node;
     }
   }
-  return null;
+  return undefined;
 }
 
-function generateLocators(elements: any[], warnings: string[], language: Language): Record<string, Locator> {
+function generateLocators(elements: ElementInfo[], index: LocatorIndex, warnings: string[], language: Language): Record<string, Locator> {
   const locators: Record<string, Locator> = {};
   const usedNames = new Set<string>();
+  const counters = new Map<string, number>();
+  const ambiguous = new Map<string, number>();
 
   elements.forEach((el, idx) => {
     try {
-      const name = generateLocatorName(el, idx, usedNames, language);
+      const name = generateLocatorName(el, idx, usedNames, counters, language);
 
-      const locator = generateLocator(el);
-      if (locator) {
+      const { locator, matches } = generateLocator(el, index) ?? {};
+      if (locator && matches) {
+        if (matches.length > 1) {
+          const code = renderLocator(locator, language);
+          ambiguous.set(code, (ambiguous.get(code) ?? 0) + 1);
+          locator.nth = matches.indexOf(el);
+        }
         locators[name] = locator;
       } else {
         warnings.push(`Could not generate locator for element at index ${idx}`);
@@ -164,12 +269,16 @@ function generateLocators(elements: any[], warnings: string[], language: Languag
     }
   });
 
+  ambiguous.forEach((count, code) => {
+    warnings.push(`${count} locator(s) use ${code} with a position (nth), because it matches several elements. A data-testid would be more stable.`);
+  });
+
   return locators;
 }
 
-function generateLocatorName(el: any, idx: number, usedNames: Set<string>, language: Language): string {
+function generateLocatorName(el: ElementInfo, idx: number, usedNames: Set<string>, counters: Map<string, number>, language: Language): string {
   // The first attribute that yields a usable identifier wins
-  const sources = [el.dataTestId, el.id, el.name, el.placeholder, el.text?.slice(0, 25), el.ariaLabel];
+  const sources = [el.dataTestId, el.id, el.name, el.placeholder, el.text.slice(0, 25), el.label?.text];
   let base = sources.map((source) => camelCase(source)).find((name) => name) || `element${idx}`;
 
   const reserved = language === 'python' ? PYTHON_RESERVED_MEMBERS : RESERVED_MEMBERS;
@@ -178,11 +287,12 @@ function generateLocatorName(el: any, idx: number, usedNames: Set<string>, langu
   }
 
   // Ensure uniqueness
+  const stem = base.replace(/\d+$/, '');
   let finalBase = base;
-  let counter = 1;
   while (memberNames(finalBase, language).some((member) => usedNames.has(member))) {
-    finalBase = base.replace(/\d+$/, '') + counter;
-    counter++;
+    const counter = (counters.get(stem) ?? 0) + 1;
+    counters.set(stem, counter);
+    finalBase = stem + counter;
   }
 
   memberNames(finalBase, language).forEach((member) => usedNames.add(member));
@@ -194,67 +304,94 @@ function memberNames(base: string, language: Language): string[] {
   return language === 'python' ? [snakeCase(base)] : [base, `${base}Locator`];
 }
 
-function generateLocator(el: any): Locator | null {
+// Picks the first candidate that matches only this element, or the preferred one if none does
+function generateLocator(el: ElementInfo, index: LocatorIndex): { locator: Locator; matches: ElementInfo[] } | null {
+  const options = getCandidates(el).map(({ kind, indexedValue, locator }) => {
+    const entry = index.get(kind)!;
+    const matches = entry.values.get(indexedValue)!;
+
+    // These locators match substrings and ignore case unless they are exact
+    if (locator.method !== 'getByTestId' && locator.method !== 'locator') {
+      entry.searchText ??= [...entry.values.keys()].join('\n').toLowerCase();
+      const needle = locator.value.toLowerCase();
+      if (entry.searchText.indexOf(needle) !== entry.searchText.lastIndexOf(needle)) {
+        return { locator: { ...locator, value: indexedValue, exact: true }, matches };
+      }
+    }
+    return { locator, matches };
+  });
+
+  return options.find(({ matches }) => matches.length === 1) ?? options[0] ?? null;
+}
+
+// Possible locators in order of preference; the least reliable ones only if nothing else fits, unless "all" is set
+function getCandidates(el: ElementInfo, all = false): { kind: string; indexedValue: string; locator: Locator }[] {
+  const candidates: { kind: string; indexedValue: string; locator: Locator }[] = [];
+  const add = (locator: Locator, indexedValue = locator.value) =>
+    candidates.push({ kind: `${locator.method}:${locator.role ?? ''}`, indexedValue, locator });
+
   // 1. Try data-testid first
   if (el.dataTestId) {
-    return { method: 'getByTestId', value: el.dataTestId };
+    add({ method: 'getByTestId', value: el.dataTestId });
   }
 
-  // 2. Try aria labels
-  if (el.ariaLabel) {
-    return { method: 'getByLabel', value: el.ariaLabel };
-  }
-
+  // 2. Try labels
   if (el.label) {
-    return { method: 'getByLabel', value: el.label };
+    add({ method: 'getByLabel', value: el.label.text }, el.label.fullText);
   }
 
   // 3. Try semantic roles
-  if ((el.role === 'button' || el.tag === 'button') && el.text) {
-    return { method: 'getByRole', role: 'button', value: el.text };
-  }
-
-  if (el.tag === 'a' && el.text) {
-    return { method: 'getByRole', role: 'link', value: el.text };
+  const accessibleName = el.label?.text ?? el.text;
+  if (el.role && NAMED_ROLES.has(el.role) && accessibleName) {
+    add({ method: 'getByRole', role: el.role, value: accessibleName });
   }
 
   // 4. Try placeholder
   if (el.placeholder) {
-    return { method: 'getByPlaceholder', value: el.placeholder };
+    add({ method: 'getByPlaceholder', value: el.placeholder });
   }
 
   // 5. Try text content
-  if (el.text && el.text.length > 0) {
-    return { method: 'getByText', value: el.text };
+  if ((all || candidates.length === 0) && el.text) {
+    add({ method: 'getByText', value: el.text });
   }
 
   // 6. Fallback: use ID or name
   if (el.id) {
-    return { method: 'locator', value: `#${el.id}` };
+    const isSimpleId = /^[a-zA-Z_][\w-]*$/.test(el.id);
+    add({ method: 'locator', value: isSimpleId ? `#${el.id}` : `[id=${cssString(el.id)}]` });
   }
 
   if (el.name) {
-    return { method: 'locator', value: `[name="${el.name}"]` };
+    const isChoice = (el.type === 'radio' || el.type === 'checkbox') && el.value !== undefined;
+    add({ method: 'locator', value: `[name=${cssString(el.name)}]` });
+    if (isChoice) {
+      add({ method: 'locator', value: `[name=${cssString(el.name)}][value=${cssString(el.value!)}]` });
+    }
   }
 
   // 7. Last resort: CSS selector by tag
-  if (el.type) {
-    return { method: 'locator', value: `${el.tag}[type="${el.type}"]` };
+  if ((all || candidates.length === 0) && (el.type || el.tag === 'input')) {
+    add({ method: 'locator', value: el.type ? `${el.tag}[type=${cssString(el.type)}]` : 'input:not([type])' });
   }
 
-  return null;
+  return candidates;
 }
 
 function renderLocator(locator: Locator, language: Language): string {
+  const nth = locator.nth === undefined ? '' : `.nth(${locator.nth})`;
+
   if (language === 'python') {
     const value = JSON.stringify(locator.value);
     const args = locator.role ? `"${locator.role}", name=${value}` : value;
-    return `${snakeCase(locator.method)}(${args})`;
+    const exact = locator.exact ? ', exact=True' : '';
+    return `${snakeCase(locator.method)}(${args}${exact})${nth}`;
   }
 
   const value = `'${escapeString(locator.value)}'`;
-  const args = locator.role ? `'${locator.role}', { name: ${value} }` : value;
-  return `${locator.method}(${args})`;
+  const options = [locator.role && `name: ${value}`, locator.exact && 'exact: true'].filter(Boolean).join(', ');
+  const args = [locator.role ? `'${locator.role}'` : value, options && `{ ${options} }`].filter(Boolean).join(', ');
+  return `${locator.method}(${args})${nth}`;
 }
 
 function generateMethods(locators: Record<string, Locator>, language: Language = 'typescript'): string[] {
@@ -567,6 +704,10 @@ function camelCase(str: string | undefined): string {
     .map((word, i) => (i === 0 ? word : word[0].toUpperCase() + word.slice(1)))
     .join('')
     .replace(/^[0-9]/, (c) => '_' + c);
+}
+
+function cssString(str: string): string {
+  return `"${str.replace(/["\\]/g, '\\$&').replace(/\n/g, '\\a ')}"`;
 }
 
 function escapeString(str: string): string {

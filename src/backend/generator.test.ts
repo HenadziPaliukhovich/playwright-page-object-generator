@@ -182,3 +182,73 @@ describe('element names', () => {
     expect(python.projectStructure).toContain('import_page.py');
   });
 });
+
+describe('element coverage', () => {
+  it('handles every visible input type', () => {
+    const { typescript, locators } = generateAndCheck(`
+      <input name="plain" />
+      <input type="tel" name="phone" />
+      <input type="COLOR" />
+      <input type="submit" />
+      <input type="button" value="Cancel" />
+      <input type="hidden" name="csrf" />`);
+
+    expect(typescript.warnings).toEqual([]);
+    expect(locators).toEqual({
+      plainLocator: 'page.locator("[name=\\"plain\\"]")',
+      phoneLocator: 'page.locator("[name=\\"phone\\"]")',
+      element2Locator: 'page.locator("input[type=\\"color\\"]")',
+      submitLocator: 'page.getByRole("button", {"name":"Submit"})',
+      cancelLocator: 'page.getByRole("button", {"name":"Cancel"})',
+    });
+  });
+
+  it('recognises wrapping labels, aria-label and aria-labelledby', () => {
+    const { locators } = generateAndCheck(`
+      <label>Phone <input type="tel" /></label>
+      <label>Country <select><option>France</option></select></label>
+      <input aria-label="Coupon" />
+      <span id="hint">Amount</span><input aria-labelledby="hint" />`);
+
+    expect(Object.values(locators)).toEqual([
+      'page.getByLabel("Phone")',
+      'page.getByLabel("Country")',
+      'page.getByLabel("Coupon")',
+      'page.getByLabel("Amount")',
+    ]);
+  });
+
+  it('keeps identical elements, tells them apart by position and warns', () => {
+    const { typescript, locators, properties } = generateAndCheck('<button>Delete</button><button>Delete</button>');
+
+    expect(locators).toEqual({
+      deleteLocator: 'page.getByRole("button", {"name":"Delete"}).nth(0)',
+      delete1Locator: 'page.getByRole("button", {"name":"Delete"}).nth(1)',
+    });
+    expect(properties.delete1).toBe(`page.get_by_role('button', name='Delete').nth(1)`);
+    expect(typescript.warnings).toHaveLength(1);
+    expect(typescript.warnings[0]).toContain('2 locator(s)');
+  });
+
+  it('prefers a unique attribute over a position', () => {
+    const { typescript, locators } = generateAndCheck(`
+      <button id="delete-1">Delete</button><button id="2:x">Delete</button>
+      <input type="radio" name="plan" value="free" /><input type="radio" name="plan" value="pro" />`);
+
+    expect(typescript.warnings).toEqual([]);
+    expect(Object.values(locators)).toEqual([
+      'page.locator("#delete-1")',
+      'page.locator("[id=\\"2:x\\"]")',
+      'page.locator("[name=\\"plan\\"][value=\\"free\\"]")',
+      'page.locator("[name=\\"plan\\"][value=\\"pro\\"]")',
+    ]);
+  });
+
+  it('uses exact matching when another element contains the same text', () => {
+    const { locators, properties } = generateAndCheck('<button>Save</button><button>Save as</button>');
+
+    expect(locators.saveLocator).toBe('page.getByRole("button", {"name":"Save","exact":true})');
+    expect(locators.saveAsLocator).toBe('page.getByRole("button", {"name":"Save as"})');
+    expect(properties.save).toBe(`page.get_by_role('button', name='Save', exact=True)`);
+  });
+});
