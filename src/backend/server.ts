@@ -1,5 +1,6 @@
 import express from 'express';
 import cors from 'cors';
+import { validateClassName, validateLanguage } from '../shared/validation.js';
 import { fetchHtml } from './fetch-html.js';
 import { generatePageObject } from './generator.js';
 
@@ -10,18 +11,6 @@ const FRONTEND_ORIGINS = ['http://localhost:5173', 'http://127.0.0.1:5173'];
 
 app.use(cors({ origin: FRONTEND_ORIGINS }));
 app.use(express.json({ limit: '10mb' }));
-
-const RESERVED_KEYWORDS = new Set([
-  'abstract', 'arguments', 'await', 'boolean', 'break', 'byte', 'case', 'catch',
-  'char', 'class', 'const', 'continue', 'debugger', 'default', 'delete', 'do',
-  'double', 'else', 'enum', 'eval', 'export', 'extends', 'false', 'final',
-  'finally', 'float', 'for', 'function', 'goto', 'if', 'implements', 'import',
-  'in', 'instanceof', 'int', 'interface', 'let', 'long', 'native', 'new', 'null',
-  'package', 'private', 'protected', 'public', 'return', 'short', 'static', 'super',
-  'switch', 'synchronized', 'this', 'throw', 'throws', 'transient', 'true', 'try',
-  'typeof', 'var', 'void', 'volatile', 'while', 'with', 'yield', 'Page', 'Test',
-  'None', 'True', 'False',
-]);
 
 app.post('/fetch-url', async (req, res) => {
   try {
@@ -145,32 +134,24 @@ function validateLocatorSyntax(locator: string): {
 app.post('/generate', (req, res) => {
   try {
     const { html, className, language = 'typescript' } = req.body;
-
-    if (!html || !className) {
-      return res.status(400).json({ error: 'HTML and className are required' });
+    const invalid = validateInput(html, className, language);
+    if (invalid) {
+      return res.status(400).json({ error: invalid });
     }
 
-    if (typeof className !== 'string' || !className.match(/^[A-Z][a-zA-Z0-9]*$/)) {
-      return res.status(400).json({ error: 'Invalid class name format' });
-    }
-
-    if (RESERVED_KEYWORDS.has(className)) {
-      return res.status(400).json({ error: `"${className}" is a reserved keyword. Please choose a different name.` });
-    }
-
-    // Validate language
-    const supportedLanguages = ['typescript', 'python', 'javascript'];
-    if (!supportedLanguages.includes(language)) {
-      return res.status(400).json({ error: `Language "${language}" not supported. Use: ${supportedLanguages.join(', ')}` });
-    }
-
-    const result = generatePageObject(html, className, language as 'typescript' | 'python' | 'javascript');
-    res.json(result);
+    res.json(generatePageObject(html, className, language));
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : 'Unknown error';
     res.status(500).json({ error: errorMessage });
   }
 });
+
+function validateInput(html: unknown, className: unknown, language: unknown): string | null {
+  if (!html || typeof html !== 'string' || !className) {
+    return 'HTML and className are required';
+  }
+  return validateClassName(className) ?? validateLanguage(language);
+}
 
 app.listen(PORT, HOST, () => {
   console.log(`Backend server running on http://${HOST}:${PORT}`);

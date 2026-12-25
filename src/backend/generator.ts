@@ -1,19 +1,11 @@
 import { parse, type DefaultTreeAdapterTypes } from 'parse5';
-import type { GeneratorResult } from '../shared/types.js';
+import type { GeneratorResult, Language, Locator } from '../shared/types.js';
 
 type Node = DefaultTreeAdapterTypes.Node;
 type Element = DefaultTreeAdapterTypes.Element;
-type Language = 'typescript' | 'python' | 'javascript';
-
-interface Locator {
-  method: 'getByTestId' | 'getByLabel' | 'getByRole' | 'getByPlaceholder' | 'getByText' | 'locator';
-  value: string;
-  role?: string;
-  exact?: boolean;
-  nth?: number;
-}
 
 interface ElementInfo {
+  node: Element;
   tag: string;
   type?: string;
   name?: string;
@@ -31,6 +23,9 @@ interface Label {
   // Includes the content of nested controls, which Playwright treats as part of the label
   fullText: string;
 }
+
+// The locators of the class by name, each with the element that it was made for
+type Locators = Record<string, Locator & { element: ElementInfo }>;
 
 // Elements by locator kind and the value that this kind of locator is compared with
 type LocatorIndex = Map<string, { values: Map<string, ElementInfo[]>; searchText?: string }>;
@@ -105,6 +100,11 @@ export function generatePageObject(html: string, className: string, language: La
       projectStructure,
       elementCount: elements.length,
       locatorsGenerated: Object.keys(locators).length,
+      locators: Object.entries(locators).map(([name, { element, ...locator }]) => ({
+        name: language === 'python' ? pythonCase(name) : name,
+        code: renderLocator(locator, language),
+        locator,
+      })),
       warnings,
     };
   } catch (error) {
@@ -195,6 +195,7 @@ function describeElement(el: Element, label: Label | undefined): ElementInfo {
   }
 
   return {
+    node: el,
     tag,
     type,
     name: getAttr(el, 'name'),
@@ -244,8 +245,8 @@ function findControl(labelEl: Element): Element | undefined {
   return undefined;
 }
 
-function generateLocators(elements: ElementInfo[], index: LocatorIndex, warnings: string[], language: Language): Record<string, Locator> {
-  const locators: Record<string, Locator> = {};
+function generateLocators(elements: ElementInfo[], index: LocatorIndex, warnings: string[], language: Language): Locators {
+  const locators: Locators = {};
   const usedNames = new Set<string>();
   const counters = new Map<string, number>();
   const ambiguous = new Map<string, number>();
@@ -261,7 +262,7 @@ function generateLocators(elements: ElementInfo[], index: LocatorIndex, warnings
           ambiguous.set(code, (ambiguous.get(code) ?? 0) + 1);
           locator.nth = matches.indexOf(el);
         }
-        locators[name] = locator;
+        locators[name] = { ...locator, element: el };
       } else {
         warnings.push(`Could not generate locator for element at index ${idx}`);
       }
@@ -395,13 +396,13 @@ function renderLocator(locator: Locator, language: Language): string {
   return `${locator.method}(${args})${nth}`;
 }
 
-function generateMethods(locators: Record<string, Locator>, language: Language = 'typescript'): string[] {
+function generateMethods(locators: Locators, language: Language = 'typescript'): string[] {
   if (language === 'python') return generatePythonMethods();
   if (language === 'javascript') return generateJavaScriptMethods(locators);
   return generateTypeScriptMethods(locators);
 }
 
-function generateTypeScriptMethods(locators: Record<string, Locator>): string[] {
+function generateTypeScriptMethods(locators: Locators): string[] {
   const methods: string[] = [];
   const locatorCount = Object.keys(locators).length;
 
@@ -464,7 +465,7 @@ function generateTypeScriptMethods(locators: Record<string, Locator>): string[] 
   return methods;
 }
 
-function generateJavaScriptMethods(locators: Record<string, Locator>): string[] {
+function generateJavaScriptMethods(locators: Locators): string[] {
   // Same as TypeScript but without type annotations
   const methods: string[] = [];
   const locatorCount = Object.keys(locators).length;
@@ -521,13 +522,13 @@ function generatePythonMethods(): string[] {
   ];
 }
 
-function buildClass(className: string, locators: Record<string, Locator>, methods: string[], language: Language = 'typescript'): string {
+function buildClass(className: string, locators: Locators, methods: string[], language: Language = 'typescript'): string {
   if (language === 'python') return buildPythonClass(className, locators, methods);
   if (language === 'javascript') return buildJavaScriptClass(className, locators, methods);
   return buildTypeScriptClass(className, locators, methods);
 }
 
-function buildTypeScriptClass(className: string, locators: Record<string, Locator>, methods: string[]): string {
+function buildTypeScriptClass(className: string, locators: Locators, methods: string[]): string {
   let code = `import { Page } from '@playwright/test';\n\nexport class ${className} {\n  constructor(private page: Page) {}\n\n`;
 
   const locatorLines = Object.entries(locators).map(
@@ -541,7 +542,7 @@ function buildTypeScriptClass(className: string, locators: Record<string, Locato
   return code;
 }
 
-function buildJavaScriptClass(className: string, locators: Record<string, Locator>, methods: string[]): string {
+function buildJavaScriptClass(className: string, locators: Locators, methods: string[]): string {
   let code = `const { Page } = require('@playwright/test');\n\nclass ${className} {\n  constructor(page) {\n    this.page = page;\n  }\n\n`;
 
   const locatorLines = Object.entries(locators).map(
@@ -555,7 +556,7 @@ function buildJavaScriptClass(className: string, locators: Record<string, Locato
   return code;
 }
 
-function buildPythonClass(className: string, locators: Record<string, Locator>, methods: string[]): string {
+function buildPythonClass(className: string, locators: Locators, methods: string[]): string {
   let code = `from playwright.async_api import Page\n\nclass ${className}:\n    def __init__(self, page: Page):\n        self.page = page\n\n`;
 
   const locatorLines = Object.entries(locators).map(
@@ -590,13 +591,13 @@ function buildFileName(className: string, language: Language): string {
   return `${className}.${language === 'javascript' ? 'js' : 'ts'}`;
 }
 
-function buildExampleTest(className: string, locators: Record<string, Locator>, language: Language = 'typescript'): string {
+function buildExampleTest(className: string, locators: Locators, language: Language = 'typescript'): string {
   if (language === 'python') return buildPythonTest(className, locators);
   if (language === 'javascript') return buildJavaScriptTest(className, locators);
   return buildTypeScriptTest(className, locators);
 }
 
-function buildTypeScriptTest(className: string, locators: Record<string, Locator>): string {
+function buildTypeScriptTest(className: string, locators: Locators): string {
   const lines: string[] = [];
   const locatorNames = Object.keys(locators);
   const firstLocatorName = locatorNames[0];
@@ -671,7 +672,7 @@ function buildJavaScriptTest(className: string, locators: Record<string, Locator
   return lines.join('\n');
 }
 
-function buildPythonTest(className: string, locators: Record<string, Locator>): string {
+function buildPythonTest(className: string, locators: Locators): string {
   const firstLocatorName = Object.keys(locators)[0];
   const lines = [
     `import pytest`,

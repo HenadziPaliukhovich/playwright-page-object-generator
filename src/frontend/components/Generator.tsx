@@ -1,12 +1,13 @@
 import { useState } from 'react'
-import type { GeneratorResult } from '../../shared/types'
+import type { GeneratorResult, Language } from '../../shared/types'
+import { validateClassName } from '../../shared/validation'
 import '../styles/Generator.css'
 
 export function Generator() {
   const [html, setHtml] = useState('')
   const [url, setUrl] = useState('')
   const [className, setClassName] = useState('')
-  const [language, setLanguage] = useState<'typescript' | 'python' | 'javascript'>('typescript')
+  const [language, setLanguage] = useState<Language>('typescript')
   const [result, setResult] = useState<GeneratorResult | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
@@ -43,13 +44,9 @@ export function Generator() {
       return
     }
 
-    if (!/^[A-Z][a-zA-Z0-9]*$/.test(className)) {
-      setError('Class name must start with a capital letter and contain only letters and numbers')
-      return
-    }
-
-    if (RESERVED_KEYWORDS.has(className)) {
-      setError(`"${className}" is a reserved keyword. Please choose a different name.`)
+    const invalidName = validateClassName(className)
+    if (invalidName) {
+      setError(invalidName)
       return
     }
 
@@ -263,7 +260,7 @@ export function Generator() {
           <select
             id="language"
             value={language}
-            onChange={(e) => setLanguage(e.target.value as 'typescript' | 'python' | 'javascript')}
+            onChange={(e) => setLanguage(e.target.value as Language)}
             disabled={loading}
           >
             <option value="typescript">TypeScript (Recommended)</option>
