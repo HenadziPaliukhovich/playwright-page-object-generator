@@ -105,6 +105,10 @@ export function Help() {
           </p>
           <p>Chromium has to be installed once: <code>npx playwright install chromium</code></p>
 
+          <h3>Use it from the command line:</h3>
+          <pre>npm run generate -- page.html --name LoginPage --lang python --out pages</pre>
+          <p>Without a file, the HTML is read from stdin. Existing files are kept unless you add <code>--force</code>.</p>
+
           <h3>Example Workflow:</h3>
           <div className="example-box">
             <p><strong>Input (HTML):</strong></p>
