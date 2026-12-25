@@ -25,6 +25,7 @@ export function Generator() {
     'package', 'private', 'protected', 'public', 'return', 'short', 'static', 'super',
     'switch', 'synchronized', 'this', 'throw', 'throws', 'transient', 'true', 'try',
     'typeof', 'var', 'void', 'volatile', 'while', 'with', 'yield', 'Page', 'Test',
+    'None', 'True', 'False',
   ])
 
   const handleGenerate = async () => {
@@ -105,11 +106,11 @@ export function Generator() {
   const handleDownload = () => {
     if (result) {
       const text = result.code
-      const blob = new Blob([text], { type: 'text/typescript' })
+      const blob = new Blob([text], { type: 'text/plain' })
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
       a.href = url
-      a.download = `${className}.ts`
+      a.download = result.fileName
       document.body.appendChild(a)
       a.click()
       document.body.removeChild(a)
@@ -382,7 +383,7 @@ export function Generator() {
             )}
             {tab === 'code' && (
               <button onClick={handleDownload} className="btn btn-secondary">
-                Download .ts File
+                Download {result.fileName}
               </button>
             )}
           </div>

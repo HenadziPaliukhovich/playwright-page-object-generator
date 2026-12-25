@@ -47,7 +47,7 @@ export function Help() {
               <div>
                 <strong>Click "Fetch"</strong>
                 <p>The app downloads HTML from your website automatically!</p>
-                <p className="example">No need to open inspector. Just one click.</p>
+                <p className="example">Public pages only. For localhost or intranet pages, use Option B.</p>
               </div>
             </div>
 
@@ -115,9 +115,9 @@ export function Help() {
 }`}</pre>
 
             <p><strong>Use in Test:</strong></p>
-            <pre>{`const page = new LoginPage(testPage);
-await page.fill(() => page.emailLocator, 'test@example.com');
-await page.click(() => page.signInLocator);`}</pre>
+            <pre>{`const loginPage = new LoginPage(page);
+await loginPage.fill(loginPage.emailLocator, 'test@example.com');
+await loginPage.click(loginPage.signInLocator);`}</pre>
           </div>
 
           <h3>Tips for Best Results:</h3>
@@ -148,6 +148,10 @@ await page.click(() => page.signInLocator);`}</pre>
               <tr>
                 <td><strong>No locators generated</strong></td>
                 <td>Make sure your HTML has buttons, inputs, or links</td>
+              </tr>
+              <tr>
+                <td><strong>Locator ends with nth()</strong></td>
+                <td>Several elements look the same. Add a data-testid to get a stable locator.</td>
               </tr>
               <tr>
                 <td><strong>Request timed out</strong></td>

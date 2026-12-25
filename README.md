@@ -7,34 +7,36 @@ A tool for QA engineers and developers to automate the tedious work of creating 
 ## 🎯 What Problem Does It Solve?
 
 Writing Page Object classes for Playwright tests is repetitive and error-prone:
-- **Manual work:** Identifying elements and writing locators takes 15–30 minutes per page
+- **Manual work:** Identifying elements and writing locators takes time on every page
 - **Inconsistency:** Different people write locators different ways
-- **Maintenance burden:** When HTML changes, all locators break
+- **Maintenance burden:** Locators spread across tests are hard to update when HTML changes
 - **Learning curve:** Junior QA engineers need to understand Playwright syntax
 
-**This tool solves all of this by generating production-ready code in seconds.**
+**This tool generates a first version of the class for you to review and adapt.**
 
 ## ⚡ How It Works (3 Steps)
 
 1. **Paste HTML** from your website (forms, buttons, navigation, etc.)
 2. **Enter a class name** (e.g., `LoginPage`)
-3. **Get TypeScript code** with locators and helper methods
+3. **Get TypeScript, JavaScript or Python code** with locators and helper methods
 
 That's it! Copy, paste, and use in your Playwright tests.
 
 ## ✨ Features
 
 ### Smart Locator Generation
-- Prefers semantic locators: `getByRole()`, `getByLabel()`, `getByTestId()`
-- Automatically finds labeled inputs and associated buttons
+- Prefers `getByTestId()`, `getByLabel()` and `getByRole()`; falls back to placeholder, text, ID and name
+- Recognises `<label for>`, wrapping `<label>`, `aria-label` and `aria-labelledby`
+- Adds `exact` matching, or a position (`nth`) with a warning, when several elements match
 - Handles elements without IDs gracefully
 - Escapes special characters properly
 
-### Production-Ready Code
-- Valid TypeScript that compiles immediately
+### Generated Code
+- TypeScript, JavaScript or Python (async API)
+- Valid names for any text: Cyrillic is transliterated, other scripts get a generic name
 - Includes common helper methods (click, fill, select, getText, isVisible, etc.)
 - Clean, readable code structure
-- Optional example test showing how to use it
+- Example test showing how to use it
 
 ### User-Friendly UI
 - Built-in help explaining what everything does
@@ -44,16 +46,14 @@ That's it! Copy, paste, and use in your Playwright tests.
 - Validation for class names and reserved keywords
 
 ### Robust & Safe
-- Tests HTML with up to 10,000+ elements
-- Timeout protection (30 seconds max)
+- Requests time out after 30 seconds
 - Validates class names against reserved keywords
-- Deduplicates repeated elements
 - Detailed warnings for large files
 
 ## 🚀 Getting Started
 
 ### Prerequisites
-- **Node.js** 18 or newer
+- **Node.js** 22.12 or newer
 - **npm** or yarn
 
 ### Installation & Setup
@@ -61,7 +61,7 @@ That's it! Copy, paste, and use in your Playwright tests.
 ```bash
 # Clone the project
 git clone <repo-url>
-cd my-project
+cd playwright-page-object-generator
 
 # Install dependencies
 npm install
@@ -89,6 +89,8 @@ The app will open at **http://localhost:5173**
 // 2. Paste HTML, enter class name "LoginPage", click Generate
 // 3. Get this TypeScript code:
 
+import { Page } from '@playwright/test';
+
 export class LoginPage {
   constructor(private page: Page) {}
 
@@ -109,15 +111,16 @@ export class LoginPage {
 
 ```typescript
 // 4. Use in your Playwright tests
-import { LoginPage } from './pages/LoginPage';
+import { test, expect } from '@playwright/test';
+import { LoginPage } from '../pages/LoginPage';
 
 test('successful login', async ({ page }) => {
   const loginPage = new LoginPage(page);
   
   await page.goto('https://yourapp.com/login');
-  await loginPage.fill(() => loginPage.emailLocator, 'user@example.com');
-  await loginPage.fill(() => loginPage.passwordLocator, 'password123');
-  await loginPage.click(() => loginPage.signInLocator);
+  await loginPage.fill(loginPage.emailLocator, 'user@example.com');
+  await loginPage.fill(loginPage.passwordLocator, 'password123');
+  await loginPage.click(loginPage.signInLocator);
   
   await expect(page).toHaveURL('/dashboard');
 });
@@ -126,56 +129,36 @@ test('successful login', async ({ page }) => {
 ## 💡 Why This Matters for QA
 
 ### For Manual QA Learning Automation
-- **No coding required:** Click, paste, generate
+- **Quick start:** Paste, click, generate
 - **Understand test structure:** See how Page Objects work
 - **Automate faster:** Don't waste time writing boilerplate code
 - **Focus on logic:** Write what to test, not how to find elements
-
-### Time Savings
-| Task | Manual | With Generator |
-|------|--------|-----------------|
-| Login page Page Object | 30 min | 2 min |
-| Complex form | 45 min | 3 min |
-| Navigation menu | 20 min | 1 min |
-| **Project (50 pages)** | **~40 hours** | **~2 hours** |
-
-### Quality Improvements
-- ✅ **Consistent locators** across all page objects
-- ✅ **Best practices** automatically applied (semantic locators first)
-- ✅ **Fewer bugs** (less manual code = fewer errors)
-- ✅ **Easier maintenance** (organized code structure)
 
 ## 📋 Supported Elements
 
 The generator handles all common interactive elements:
 - **Buttons** and links
-- **Text, email, password inputs**
+- **All visible input types** (text, email, tel, submit, etc.)
 - **Textareas**
 - **Selects (dropdowns)**
 - **Checkboxes and radio buttons**
-- **Custom elements with ARIA roles**
-- **Elements with data-testid**
-- **Form labels and associated inputs**
+- **Elements with `role="button"` or `role="link"`**
+
+Icon-only buttons and links without a label, `data-testid`, `id` or `name` are reported in a warning.
 
 ## ⚙️ Technical Details
 
 ### Stack
 - **Frontend:** React 18 + TypeScript + Vite (fast dev server)
 - **Backend:** Express.js + Node.js (simple, lightweight)
-- **Parsing:** cheerio (fast HTML parsing)
+- **Parsing:** parse5
 - **Locators:** Playwright best practices built-in
 
 ### Privacy & Security
-- ✅ **All processing is local** — no data sent to external servers
-- ✅ **Runs on your machine** — keep sensitive HTML private
-- ✅ **No dependencies on external services** — works offline
+- ✅ **All processing is local** — pasted HTML is not sent anywhere
+- ✅ **Runs on your machine** — the backend listens on 127.0.0.1 only
+- ✅ **"Fetch" loads public pages only** — http/https, up to 5 MB; for localhost or intranet pages, paste the HTML
 - ✅ **HTML is parsed safely** — not executed, just analyzed
-
-### Performance
-- Small form (< 10 elements): ~15ms
-- Medium form (< 100 elements): ~100-400ms
-- Large form (< 1000 elements): < 2 seconds
-- Very large (> 5000 elements): Warning shown, 10-40 seconds
 
 ## 📖 Help & Documentation
 
@@ -191,6 +174,9 @@ The generator handles all common interactive elements:
 ```bash
 # Type checking
 npm run type-check
+
+# Run tests (the Python output is checked with python3)
+npm test
 
 # Build for production
 npm run build
@@ -208,16 +194,18 @@ npm run preview
 src/
 ├── frontend/
 │   ├── App.tsx                    (Main component)
+│   ├── App.css
+│   ├── index.css
 │   ├── components/
 │   │   ├── Generator.tsx          (Main UI)
 │   │   └── Help.tsx               (Help panel)
 │   ├── styles/
-│   │   ├── App.css
 │   │   ├── Generator.css
 │   │   └── Help.css
 │   └── main.tsx
 ├── backend/
 │   ├── server.ts                  (Express app)
+│   ├── fetch-html.ts              (URL loading)
 │   └── generator.ts               (Core logic)
 └── shared/
     └── types.ts                   (Shared TypeScript types)
@@ -233,31 +221,27 @@ src/
 ### If you're new to the Generator:
 - See the **Help** button in the app
 - Review generated example tests
-- Look at QA-FIXES-REPORT.md for reliability details
 
 ## ❓ FAQ
 
 **Q: Do I need to know TypeScript?**
-A: No! This tool generates the TypeScript for you. Just paste HTML and get code.
+A: Not to generate a class. Basic knowledge helps to review the code and write tests with it.
 
 **Q: What if my HTML doesn't have IDs?**
-A: The tool still generates working locators using labels, placeholder text, or button labels.
+A: The tool uses labels, button text, placeholders and names instead.
 
 **Q: Can I use this for mobile apps?**
 A: Currently designed for web HTML. For mobile, you'd need to adapt the HTML first.
 
 **Q: Is the generated code production-ready?**
-A: Yes! It's full TypeScript that compiles immediately. Many teams use it directly in CI/CD.
+A: Treat it as a starting point. The output is syntactically valid, but check the locators against your page before relying on them.
 
 **Q: What if I have errors in generated code?**
-A: All generated code compiles. If locators don't find elements, it's usually because the HTML structure changed. Edit and test in your Playwright tests.
+A: If a locator doesn't find its element, the page has probably changed or renders differently from the HTML you pasted. Edit the locator and re-run your test.
 
 ## 🤝 Contributing
 
-Found a bug or have a feature idea? 
-- Check QA-FIXES-REPORT.md for known issues
-- Review DECISIONS.md for design philosophy
-- See BACKLOG.md for planned features
+Found a bug or have a feature idea? Open an issue or a pull request. Please run `npm run type-check` and `npm test` first.
 
 ## 📄 License
 
@@ -265,4 +249,4 @@ MIT
 
 ---
 
-**Ready to save 20+ hours on your test automation? Start with the Help button in the app!**
+**New here? Start with the Help button in the app.**
