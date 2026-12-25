@@ -66,6 +66,7 @@
 
 .button-group {
   display: flex;
+  flex-wrap: wrap;
   gap: 1rem;
   margin-bottom: 1rem;
 }
@@ -142,9 +143,64 @@
   white-space: nowrap;
 }
 
+.form-group .checkbox-label {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0.5rem 0 0 0;
+  font-weight: normal;
+}
+
+.element-list {
+  flex-shrink: 0;
+  overflow-x: auto;
+  margin-bottom: 1rem;
+}
+
+.element-list table {
+  width: 100%;
+  margin-top: 0.75rem;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+  text-align: left;
+}
+
+.element-list th,
+.element-list td {
+  padding: 0.35rem 0.5rem;
+  border-bottom: 1px solid #e0e0e0;
+}
+
+.element-list td:last-child {
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+
+.element-list input[type='text'] {
+  width: 12rem;
+  padding: 0.35rem 0.5rem;
+  border: 1px solid #ddd;
+  border-radius: 4px;
+  font-family: monospace;
+}
+
+.element-list .excluded code {
+  opacity: 0.5;
+  text-decoration: line-through;
+}
+
+.badge {
+  margin-left: 0.5rem;
+  padding: 0.1rem 0.4rem;
+  border-radius: 4px;
+  background: #ffeaa7;
+  color: #7d6608;
+  white-space: nowrap;
+}
+
 .help-text {
   font-size: 0.8rem;
-  color: #999;
+  color: #666;
   margin: 0.25rem 0 0 0;
   font-style: italic;
 }
@@ -264,6 +320,7 @@
 
 .output-tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.5rem;
 }
 
@@ -303,6 +360,7 @@
   border-radius: 4px;
   overflow-x: auto;
   flex: 1;
+  min-height: 15rem;
   margin-bottom: 1rem;
   border: 1px solid #e0e0e0;
 }
@@ -317,5 +375,6 @@
 @media (max-width: 1200px) {
   .generator {
     grid-template-columns: 1fr;
+    height: auto;
   }
 }
