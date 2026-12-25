@@ -97,6 +97,14 @@ export function Help() {
             </li>
           </ul>
 
+          <h3>Check the locators:</h3>
+          <p>
+            <strong>Check Locators</strong> opens the HTML you pasted in Chromium and counts the elements that each
+            locator matches: 1 is right, 0 or several means the locator needs a fix. Scripts and network requests are
+            turned off and your live website is not visited, so also run your tests against the real page.
+          </p>
+          <p>Chromium has to be installed once: <code>npx playwright install chromium</code></p>
+
           <h3>Example Workflow:</h3>
           <div className="example-box">
             <p><strong>Input (HTML):</strong></p>
@@ -132,7 +140,7 @@ await loginPage.click(loginPage.signInLocator);`}</pre>
           <ol>
             <li><code>data-testid</code> - Most reliable for testing</li>
             <li><code>getByLabel()</code> - For labeled form inputs</li>
-            <li><code>getByRole()</code> - For buttons and semantic elements</li>
+            <li><code>getByRole()</code> - For buttons and links, named by their text, icon (<code>alt</code>, SVG <code>title</code>) or <code>title</code></li>
             <li><code>getByPlaceholder()</code> - For placeholder text</li>
             <li><code>getByText()</code> - For visible text content</li>
             <li>CSS selectors - Last resort fallback</li>
@@ -152,6 +160,14 @@ await loginPage.click(loginPage.signInLocator);`}</pre>
               <tr>
                 <td><strong>Locator ends with nth()</strong></td>
                 <td>Several elements look the same. Add a data-testid to get a stable locator.</td>
+              </tr>
+              <tr>
+                <td><strong>Button or link without a name</strong></td>
+                <td>An icon without any text is located by CSS, which breaks easily. Add an aria-label or a data-testid.</td>
+              </tr>
+              <tr>
+                <td><strong>"Chromium is not installed"</strong></td>
+                <td>Run <code>npx playwright install chromium</code> in the project folder, then check again.</td>
               </tr>
               <tr>
                 <td><strong>Request timed out</strong></td>

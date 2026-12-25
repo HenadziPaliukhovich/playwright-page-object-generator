@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { GeneratorResult, Language } from '../../shared/types'
+import type { GeneratorResult, Language, LocatorCheck } from '../../shared/types'
 import { validateClassName } from '../../shared/validation'
 import '../styles/Generator.css'
 
@@ -13,26 +13,19 @@ export function Generator() {
   const [error, setError] = useState('')
   const [tab, setTab] = useState<'code' | 'test' | 'setup'>('code')
   const [copied, setCopied] = useState(false)
-  const [testLocatorUrl, setTestLocatorUrl] = useState('')
-  const [testLocatorResult, setTestLocatorResult] = useState<{ valid: boolean; message?: string; error?: string; locatorType?: string; suggestion?: string } | null>(null)
-  const [testLocatorLoading, setTestLocatorLoading] = useState(false)
+  const [generatedFrom, setGeneratedFrom] = useState('')
+  const [checks, setChecks] = useState<LocatorCheck[] | null>(null)
+  const [checkError, setCheckError] = useState('')
+  const [checking, setChecking] = useState(false)
 
-  const RESERVED_KEYWORDS = new Set([
-    'abstract', 'arguments', 'await', 'boolean', 'break', 'byte', 'case', 'catch',
-    'char', 'class', 'const', 'continue', 'debugger', 'default', 'delete', 'do',
-    'double', 'else', 'enum', 'eval', 'export', 'extends', 'false', 'final',
-    'finally', 'float', 'for', 'function', 'goto', 'if', 'implements', 'import',
-    'in', 'instanceof', 'int', 'interface', 'let', 'long', 'native', 'new', 'null',
-    'package', 'private', 'protected', 'public', 'return', 'short', 'static', 'super',
-    'switch', 'synchronized', 'this', 'throw', 'throws', 'transient', 'true', 'try',
-    'typeof', 'var', 'void', 'volatile', 'while', 'with', 'yield', 'Page', 'Test',
-    'None', 'True', 'False',
-  ])
+  const problems = checks?.filter(({ count }) => count !== 1).length ?? 0
 
   const handleGenerate = async () => {
     setError('')
     setResult(null)
     setCopied(false)
+    setChecks(null)
+    setCheckError('')
 
     if (!html.trim()) {
       setError('Please paste HTML content')
@@ -51,6 +44,7 @@ export function Generator() {
     }
 
     setLoading(true)
+    const request = JSON.stringify({ html, className, language })
 
     try {
       const controller = new AbortController()
@@ -59,7 +53,7 @@ export function Generator() {
       const response = await fetch('/api/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ html, className, language }),
+        body: request,
         signal: controller.signal,
       })
 
@@ -72,6 +66,7 @@ export function Generator() {
 
       const data: GeneratorResult = await response.json()
       setResult(data)
+      setGeneratedFrom(request)
     } catch (err) {
       if (err instanceof Error) {
         if (err.name === 'AbortError') {
@@ -122,62 +117,32 @@ export function Generator() {
     setResult(null)
     setError('')
     setCopied(false)
-    setTestLocatorUrl('')
-    setTestLocatorResult(null)
+    setChecks(null)
+    setCheckError('')
   }
 
-  const handleTestLocators = async () => {
-    setTestLocatorResult(null)
-
-    if (!testLocatorUrl.trim()) {
-      setTestLocatorResult({ valid: false, error: 'Please enter a URL to test locators against' })
-      return
-    }
-
-    if (!result) {
-      setTestLocatorResult({ valid: false, error: 'No locators to test. Generate first!' })
-      return
-    }
-
-    setTestLocatorLoading(true)
+  const handleCheckLocators = async () => {
+    setChecks(null)
+    setCheckError('')
+    setChecking(true)
 
     try {
-      // Test first few locators
-      const locatorEntries = Object.entries(result).slice(0, 3)
-      const testResults = []
-
-      for (const [name, locatorCode] of locatorEntries) {
-        const response = await fetch('/api/test-locator', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            url: testLocatorUrl.trim(),
-            locator: locatorCode,
-          }),
-        })
-
-        const data = await response.json()
-        testResults.push(data)
-      }
-
-      if (testResults.every((r: any) => r.valid)) {
-        setTestLocatorResult({
-          valid: true,
-          message: `✅ All ${testResults.length} locators syntax valid! Copy to your project and run tests to verify they work on your website.`,
-        })
-      } else {
-        setTestLocatorResult({
-          valid: false,
-          error: 'Some locators have syntax issues. Review your HTML.',
-        })
-      }
-    } catch (err) {
-      setTestLocatorResult({
-        valid: false,
-        error: err instanceof Error ? err.message : 'Failed to test locators',
+      // The HTML may have been edited since, so check what the class was generated from
+      const response = await fetch('/api/check-locators', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: generatedFrom,
       })
+
+      const data = await response.json()
+      if (!response.ok) {
+        throw new Error(data.error || 'Failed to check locators')
+      }
+      setChecks(data.results)
+    } catch (err) {
+      setCheckError(err instanceof Error ? err.message : 'Failed to check locators')
     } finally {
-      setTestLocatorLoading(false)
+      setChecking(false)
     }
   }
 
@@ -296,7 +261,7 @@ export function Generator() {
         <div className="button-group">
           <button
             onClick={handleGenerate}
-            disabled={loading || !html.trim() || !className.trim()}
+            disabled={loading || checking || !html.trim() || !className.trim()}
             className="btn btn-primary"
           >
             {loading ? (
@@ -309,7 +274,7 @@ export function Generator() {
           </button>
           <button
             onClick={handleReset}
-            disabled={loading}
+            disabled={loading || checking}
             className="btn btn-secondary"
           >
             Reset
@@ -385,38 +350,30 @@ export function Generator() {
             )}
           </div>
 
-          {tab === 'code' && result && (
-            <div className="test-locator-section">
-              <h3>🧪 Test Locators on Real Website</h3>
+          {tab === 'code' && result.locators.length > 0 && (
+            <div className="check-section">
+              <h3>🧪 Check Locators Against Your HTML</h3>
               <p className="help-text">
-                Verify that generated locators work on your actual website
+                Opens the pasted HTML in Chromium on this computer, without scripts or network access, and counts
+                the elements that each locator matches. Your live website is not visited.
               </p>
-              <div className="test-locator-group">
-                <input
-                  type="text"
-                  placeholder="https://your-website.com"
-                  value={testLocatorUrl}
-                  onChange={(e) => setTestLocatorUrl(e.target.value)}
-                  disabled={testLocatorLoading}
-                />
-                <button
-                  onClick={handleTestLocators}
-                  disabled={testLocatorLoading || !testLocatorUrl.trim()}
-                  className="btn btn-secondary btn-small"
-                >
-                  {testLocatorLoading ? 'Testing...' : 'Test Locators'}
-                </button>
-              </div>
+              <button onClick={handleCheckLocators} disabled={checking} className="btn btn-secondary btn-small">
+                {checking ? 'Checking...' : 'Check Locators'}
+              </button>
 
-              {testLocatorResult && (
-                <div
-                  className={
-                    testLocatorResult.valid
-                      ? 'test-result success'
-                      : 'test-result error'
-                  }
-                >
-                  {testLocatorResult.message || testLocatorResult.error}
+              {checkError && <div className="check-result error" role="alert">{checkError}</div>}
+              {checks && (
+                <div className={`check-result ${problems === 0 ? 'success' : 'error'}`} role="status">
+                  {problems === 0
+                    ? `All ${checks.length} locator(s) match exactly one element.`
+                    : `${problems} of ${checks.length} locator(s) do not match exactly one element.`}
+                  <ul>
+                    {checks.map(({ name, code, count }) => (
+                      <li key={name}>
+                        {count === 1 ? '✅' : '❌'} {name}: {count} match{count === 1 ? '' : 'es'} <code>{code}</code>
+                      </li>
+                    ))}
+                  </ul>
                 </div>
               )}
             </div>

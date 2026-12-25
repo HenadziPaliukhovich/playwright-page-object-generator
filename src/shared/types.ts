@@ -25,3 +25,10 @@ export interface GeneratorResult {
   locators: GeneratedLocator[];
   warnings: string[];
 }
+
+export interface LocatorCheck {
+  name: string;
+  code: string;
+  // Number of elements that the locator matches: 1 is right, anything else is a problem
+  count: number;
+}
