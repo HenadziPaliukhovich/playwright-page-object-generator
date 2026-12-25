@@ -176,10 +176,12 @@ describe('element names', () => {
   });
 
   it('avoids Python module names that cannot be imported', () => {
-    const { python } = generateAndCheck('<button>Go</button>', 'Import');
+    const { python, typescript } = generateAndCheck('<button>Go</button>', 'Import');
 
     expect(python.exampleTest).toContain('from pages.import_page import Import');
     expect(python.projectStructure).toContain('import_page.py');
+    expect(python.fileName).toBe('import_page.py');
+    expect(typescript.fileName).toBe('Import.ts');
   });
 });
 

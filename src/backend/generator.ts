@@ -100,6 +100,7 @@ export function generatePageObject(html: string, className: string, language: La
 
     return {
       code,
+      fileName: buildFileName(className, language),
       exampleTest,
       projectStructure,
       elementCount: elements.length,
@@ -582,6 +583,11 @@ function snakeCase(str: string): string {
 function pythonModuleName(className: string): string {
   const name = snakeCase(className);
   return PYTHON_KEYWORDS.has(name) ? `${name}_page` : name;
+}
+
+function buildFileName(className: string, language: Language): string {
+  if (language === 'python') return `${pythonModuleName(className)}.py`;
+  return `${className}.${language === 'javascript' ? 'js' : 'ts'}`;
 }
 
 function buildExampleTest(className: string, locators: Record<string, Locator>, language: Language = 'typescript'): string {
