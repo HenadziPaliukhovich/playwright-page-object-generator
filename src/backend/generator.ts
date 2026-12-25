@@ -1,7 +1,15 @@
 import { load } from 'cheerio';
 import type { GeneratorResult } from '../shared/types.js';
 
-export function generatePageObject(html: string, className: string, language: 'typescript' | 'python' | 'javascript' = 'typescript'): GeneratorResult {
+type Language = 'typescript' | 'python' | 'javascript';
+
+interface Locator {
+  method: 'getByTestId' | 'getByLabel' | 'getByRole' | 'getByPlaceholder' | 'getByText' | 'locator';
+  value: string;
+  role?: string;
+}
+
+export function generatePageObject(html: string, className: string, language: Language = 'typescript'): GeneratorResult {
   const warnings: string[] = [];
 
   try {
@@ -115,8 +123,8 @@ function findLabel($: any, $el: any): string | null {
   return null;
 }
 
-function generateLocators(elements: any[], warnings: string[]): Record<string, any> {
-  const locators: Record<string, any> = {};
+function generateLocators(elements: any[], warnings: string[]): Record<string, Locator> {
+  const locators: Record<string, Locator> = {};
   const usedNames = new Set<string>();
 
   elements.forEach((el, idx) => {
@@ -187,64 +195,76 @@ function generateLocatorName(el: any, idx: number, usedNames: Set<string>): stri
   return finalName;
 }
 
-function generateLocator(el: any): string | null {
+function generateLocator(el: any): Locator | null {
   // 1. Try data-testid first
   if (el.dataTestId) {
-    return `getByTestId('${escapeString(el.dataTestId)}')`;
+    return { method: 'getByTestId', value: el.dataTestId };
   }
 
   // 2. Try aria labels
   if (el.ariaLabel) {
-    return `getByLabel('${escapeString(el.ariaLabel)}')`;
+    return { method: 'getByLabel', value: el.ariaLabel };
   }
 
   if (el.label) {
-    return `getByLabel('${escapeString(el.label)}')`;
+    return { method: 'getByLabel', value: el.label };
   }
 
   // 3. Try semantic roles
   if ((el.role === 'button' || el.tag === 'button') && el.text) {
-    return `getByRole('button', { name: '${escapeString(el.text)}' })`;
+    return { method: 'getByRole', role: 'button', value: el.text };
   }
 
   if (el.tag === 'a' && el.text) {
-    return `getByRole('link', { name: '${escapeString(el.text)}' })`;
+    return { method: 'getByRole', role: 'link', value: el.text };
   }
 
   // 4. Try placeholder
   if (el.placeholder) {
-    return `getByPlaceholder('${escapeString(el.placeholder)}')`;
+    return { method: 'getByPlaceholder', value: el.placeholder };
   }
 
   // 5. Try text content
   if (el.text && el.text.length > 0) {
-    return `getByText('${escapeString(el.text)}')`;
+    return { method: 'getByText', value: el.text };
   }
 
   // 6. Fallback: use ID or name
   if (el.id) {
-    return `locator('#${escapeString(el.id)}')`;
+    return { method: 'locator', value: `#${el.id}` };
   }
 
   if (el.name) {
-    return `locator('[name="${escapeString(el.name)}"]')`;
+    return { method: 'locator', value: `[name="${el.name}"]` };
   }
 
   // 7. Last resort: CSS selector by tag
   if (el.type) {
-    return `locator('${el.tag}[type="${escapeString(el.type)}"]')`;
+    return { method: 'locator', value: `${el.tag}[type="${el.type}"]` };
   }
 
   return null;
 }
 
-function generateMethods(locators: Record<string, any>, language: 'typescript' | 'python' | 'javascript' = 'typescript'): string[] {
-  if (language === 'python') return generatePythonMethods(locators);
+function renderLocator(locator: Locator, language: Language): string {
+  if (language === 'python') {
+    const value = JSON.stringify(locator.value);
+    const args = locator.role ? `"${locator.role}", name=${value}` : value;
+    return `${snakeCase(locator.method)}(${args})`;
+  }
+
+  const value = `'${escapeString(locator.value)}'`;
+  const args = locator.role ? `'${locator.role}', { name: ${value} }` : value;
+  return `${locator.method}(${args})`;
+}
+
+function generateMethods(locators: Record<string, Locator>, language: Language = 'typescript'): string[] {
+  if (language === 'python') return generatePythonMethods();
   if (language === 'javascript') return generateJavaScriptMethods(locators);
   return generateTypeScriptMethods(locators);
 }
 
-function generateTypeScriptMethods(locators: Record<string, any>): string[] {
+function generateTypeScriptMethods(locators: Record<string, Locator>): string[] {
   const methods: string[] = [];
   const locatorCount = Object.keys(locators).length;
 
@@ -307,7 +327,7 @@ function generateTypeScriptMethods(locators: Record<string, any>): string[] {
   return methods;
 }
 
-function generateJavaScriptMethods(locators: Record<string, any>): string[] {
+function generateJavaScriptMethods(locators: Record<string, Locator>): string[] {
   // Same as TypeScript but without type annotations
   const methods: string[] = [];
   const locatorCount = Object.keys(locators).length;
@@ -344,49 +364,37 @@ function generateJavaScriptMethods(locators: Record<string, any>): string[] {
   return methods;
 }
 
-function generatePythonMethods(locators: Record<string, any>): string[] {
-  const methods: string[] = [];
-  const locatorCount = Object.keys(locators).length;
-
-  if (locatorCount <= 100) {
-    Object.entries(locators).forEach(([name]) => {
-      const methodName = name.replace('_locator', '').replace('Locator', '');
-      const pythonName = pythonCase(methodName);
-      methods.push(`    @property`, `    def ${pythonName}(self):`, `        return self.${pythonCase(name)}`, ``);
-    });
-  }
-
-  methods.push(
-    `    async def click(self, locator_fn):`,
-    `        await locator_fn().click()`,
+function generatePythonMethods(): string[] {
+  // Elements are properties returning a Locator, so helpers take the Locator itself
+  return [
+    `    async def click(self, locator):`,
+    `        await locator.click()`,
     ``,
-    `    async def fill(self, locator_fn, value):`,
-    `        await locator_fn().fill(value)`,
+    `    async def fill(self, locator, value):`,
+    `        await locator.fill(value)`,
     ``,
-    `    async def select(self, locator_fn, value):`,
-    `        await locator_fn().select_option(value)`,
+    `    async def select(self, locator, value):`,
+    `        await locator.select_option(value)`,
     ``,
-    `    async def get_text(self, locator_fn):`,
-    `        return await locator_fn().text_content()`,
+    `    async def get_text(self, locator):`,
+    `        return await locator.text_content()`,
     ``,
-    `    async def is_visible(self, locator_fn):`,
-    `        return await locator_fn().is_visible()`
-  );
-
-  return methods;
+    `    async def is_visible(self, locator):`,
+    `        return await locator.is_visible()`
+  ];
 }
 
-function buildClass(className: string, locators: Record<string, any>, methods: string[], language: 'typescript' | 'python' | 'javascript' = 'typescript'): string {
+function buildClass(className: string, locators: Record<string, Locator>, methods: string[], language: Language = 'typescript'): string {
   if (language === 'python') return buildPythonClass(className, locators, methods);
   if (language === 'javascript') return buildJavaScriptClass(className, locators, methods);
   return buildTypeScriptClass(className, locators, methods);
 }
 
-function buildTypeScriptClass(className: string, locators: Record<string, any>, methods: string[]): string {
+function buildTypeScriptClass(className: string, locators: Record<string, Locator>, methods: string[]): string {
   let code = `import { Page } from '@playwright/test';\n\nexport class ${className} {\n  constructor(private page: Page) {}\n\n`;
 
   const locatorLines = Object.entries(locators).map(
-    ([name, locator]) => `  ${name} = () => this.page.${locator};`
+    ([name, locator]) => `  ${name} = () => this.page.${renderLocator(locator, 'typescript')};`
   );
   code += locatorLines.join('\n');
   code += '\n\n';
@@ -396,25 +404,25 @@ function buildTypeScriptClass(className: string, locators: Record<string, any>, 
   return code;
 }
 
-function buildJavaScriptClass(className: string, locators: Record<string, any>, methods: string[]): string {
+function buildJavaScriptClass(className: string, locators: Record<string, Locator>, methods: string[]): string {
   let code = `const { Page } = require('@playwright/test');\n\nclass ${className} {\n  constructor(page) {\n    this.page = page;\n  }\n\n`;
 
   const locatorLines = Object.entries(locators).map(
-    ([name, locator]) => `  ${name} = () => this.page.${locator};`
+    ([name, locator]) => `  ${name} = () => this.page.${renderLocator(locator, 'javascript')};`
   );
   code += locatorLines.join('\n');
   code += '\n\n';
   code += methods.join('\n');
-  code += '\n}\n\nmodule.exports = ${className};';
+  code += `\n}\n\nmodule.exports = ${className};`;
 
   return code;
 }
 
-function buildPythonClass(className: string, locators: Record<string, any>, methods: string[]): string {
-  let code = `from playwright.async_api import async_playwright, Page\n\nclass ${className}:\n    def __init__(self, page: Page):\n        self.page = page\n\n`;
+function buildPythonClass(className: string, locators: Record<string, Locator>, methods: string[]): string {
+  let code = `from playwright.async_api import Page\n\nclass ${className}:\n    def __init__(self, page: Page):\n        self.page = page\n\n`;
 
   const locatorLines = Object.entries(locators).map(
-    ([name, locator]) => `    @property\n    def ${pythonCase(name)}(self):\n        return self.page.${locator}`
+    ([name, locator]) => `    @property\n    def ${pythonCase(name)}(self):\n        return self.page.${renderLocator(locator, 'python')}`
   );
   code += locatorLines.join('\n\n');
   code += '\n\n';
@@ -424,29 +432,30 @@ function buildPythonClass(className: string, locators: Record<string, any>, meth
 }
 
 function pythonCase(str: string): string {
-  return str
-    .replace(/Locator$/, '')
-    .replace(/([A-Z])/g, '_$1')
-    .toLowerCase()
-    .replace(/^_/, '');
+  return snakeCase(str.replace(/Locator$/, ''));
 }
 
-function buildExampleTest(className: string, locators: Record<string, any>, language: 'typescript' | 'python' | 'javascript' = 'typescript'): string {
+function snakeCase(str: string): string {
+  return str
+    .replace(/([A-Z])/g, '_$1')
+    .toLowerCase()
+    .replace(/^_(?=[a-z])/, '');
+}
+
+function buildExampleTest(className: string, locators: Record<string, Locator>, language: Language = 'typescript'): string {
   if (language === 'python') return buildPythonTest(className, locators);
   if (language === 'javascript') return buildJavaScriptTest(className, locators);
   return buildTypeScriptTest(className, locators);
 }
 
-function buildTypeScriptTest(className: string, locators: Record<string, any>): string {
+function buildTypeScriptTest(className: string, locators: Record<string, Locator>): string {
   const lines: string[] = [];
   const locatorNames = Object.keys(locators);
   const firstLocatorName = locatorNames[0];
   const secondLocatorName = locatorNames[1];
-  const getterName = firstLocatorName ? firstLocatorName.replace('Locator', '') : 'firstElement';
-  const secondGetterName = secondLocatorName ? secondLocatorName.replace('Locator', '') : 'secondElement';
 
   lines.push(`import { test, expect } from '@playwright/test';`);
-  lines.push(`import { ${className} } from './pages/${className}';`, ``);
+  lines.push(`import { ${className} } from '../pages/${className}';`, ``);
 
   lines.push(`// Test file example for ${className}`);
   lines.push(`// Replace 'https://example.com' with your actual page URL`, ``);
@@ -463,25 +472,27 @@ function buildTypeScriptTest(className: string, locators: Record<string, any>): 
   lines.push(`  test('should display page elements', async () => {`);
   lines.push(`    // Verify key elements are visible`);
   if (firstLocatorName) {
-    lines.push(`    await expect(page${className}.${getterName}).toBeVisible();`);
+    lines.push(`    await expect(page${className}.${firstLocatorName}()).toBeVisible();`);
   }
   if (secondLocatorName) {
-    lines.push(`    await expect(page${className}.${secondGetterName}).toBeVisible();`);
+    lines.push(`    await expect(page${className}.${secondLocatorName}()).toBeVisible();`);
   }
   lines.push(`  });`, ``);
 
   lines.push(`  test('should interact with elements', async () => {`);
   lines.push(`    // Example: Click an element`);
   if (firstLocatorName) {
-    lines.push(`    await page${className}.click(() => page${className}.${getterName});`);
+    lines.push(`    await page${className}.click(page${className}.${firstLocatorName});`);
   }
-  lines.push(`    // Example: Fill a field`);
-  lines.push(`    // await page${className}.fill(() => page${className}.${getterName}, 'test value');`);
+  if (firstLocatorName) {
+    lines.push(`    // Example: Fill a field`);
+    lines.push(`    // await page${className}.fill(page${className}.${firstLocatorName}, 'test value');`);
+  }
   lines.push(`  });`, ``);
 
   lines.push(`  test('should verify text content', async () => {`);
   if (firstLocatorName) {
-    lines.push(`    const text = await page${className}.getText(() => page${className}.${getterName});`);
+    lines.push(`    const text = await page${className}.getText(page${className}.${firstLocatorName});`);
     lines.push(`    expect(text).toBeTruthy();`);
   }
   lines.push(`  });`);
@@ -490,11 +501,11 @@ function buildTypeScriptTest(className: string, locators: Record<string, any>): 
   return lines.join('\n');
 }
 
-function buildJavaScriptTest(className: string, locators: Record<string, any>): string {
-  const firstGetterName = Object.keys(locators)[0]?.replace('Locator', '') || 'firstElement';
+function buildJavaScriptTest(className: string, locators: Record<string, Locator>): string {
+  const firstLocatorName = Object.keys(locators)[0];
   const lines = [
     `const { test, expect } = require('@playwright/test');`,
-    `const ${className} = require('./pages/${className}');`,
+    `const ${className} = require('../pages/${className}');`,
     ``,
     `test.describe('${className}', () => {`,
     `  let page${className};`,
@@ -505,19 +516,19 @@ function buildJavaScriptTest(className: string, locators: Record<string, any>): 
     `  });`,
     ``,
     `  test('should display elements', async () => {`,
-    `    await expect(page${className}.${firstGetterName}).toBeVisible();`,
+    ...(firstLocatorName ? [`    await expect(page${className}.${firstLocatorName}()).toBeVisible();`] : []),
     `  });`,
     `});`,
   ];
   return lines.join('\n');
 }
 
-function buildPythonTest(className: string, locators: Record<string, any>): string {
-  const firstGetterName = pythonCase(Object.keys(locators)[0] || 'first_element');
+function buildPythonTest(className: string, locators: Record<string, Locator>): string {
+  const firstLocatorName = Object.keys(locators)[0];
   const lines = [
     `import pytest`,
     `from playwright.async_api import async_playwright`,
-    `from pages.${pythonCase(className)} import ${className}`,
+    `from pages.${snakeCase(className)} import ${className}`,
     ``,
     `@pytest.mark.asyncio`,
     `async def test_page_elements():`,
@@ -527,9 +538,13 @@ function buildPythonTest(className: string, locators: Record<string, any>): stri
     `        await page.goto('https://example.com')`,
     `        page_obj = ${className}(page)`,
     ``,
-    `        # Test element visibility`,
-    `        assert await page_obj.${firstGetterName}.is_visible()`,
-    ``,
+    ...(firstLocatorName
+      ? [
+          `        # Test element visibility`,
+          `        assert await page_obj.is_visible(page_obj.${pythonCase(firstLocatorName)})`,
+          ``,
+        ]
+      : []),
     `        await browser.close()`,
   ];
   return lines.join('\n');
@@ -552,7 +567,7 @@ function escapeString(str: string): string {
     .replace(/\t/g, '\\t');
 }
 
-function buildProjectStructure(className: string, language: 'typescript' | 'python' | 'javascript' = 'typescript'): string {
+function buildProjectStructure(className: string, language: Language = 'typescript'): string {
   if (language === 'python') {
     return buildPythonProjectStructure(className);
   }
@@ -680,9 +695,9 @@ function buildPythonProjectStructure(className: string): string {
     '```',
     'my-test-project/',
     '├── pages/',
-    `│   └── ${pythonCase(className)}.py`,
+    `│   └── ${snakeCase(className)}.py`,
     '├── tests/',
-    `│   └── test_${pythonCase(className)}.py`,
+    `│   └── test_${snakeCase(className)}.py`,
     '├── requirements.txt',
     '└── pytest.ini',
     '```\n',
@@ -695,7 +710,7 @@ function buildPythonProjectStructure(className: string): string {
     '```\n',
     '## Run Tests\n',
     '```bash',
-    'pytest tests/',
+    'python -m pytest tests/',
     '```\n',
   ];
   return lines.join('\n');
