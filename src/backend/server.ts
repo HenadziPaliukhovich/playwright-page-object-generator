@@ -1,53 +1,15 @@
 import express from 'express';
 import cors from 'cors';
+import { fetchHtml } from './fetch-html.js';
 import { generatePageObject } from './generator.js';
 
 const app = express();
+const HOST = '127.0.0.1';
 const PORT = 3001;
+const FRONTEND_ORIGINS = ['http://localhost:5173', 'http://127.0.0.1:5173'];
 
-app.use(cors());
+app.use(cors({ origin: FRONTEND_ORIGINS }));
 app.use(express.json({ limit: '10mb' }));
-
-// Helper function to fetch URL
-async function fetchUrlContent(url: string): Promise<string> {
-  try {
-    // Validate URL format
-    const urlObj = new URL(url);
-
-    // Fetch with timeout
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 10000);
-
-    const response = await fetch(url, {
-      signal: controller.signal,
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
-      },
-    });
-
-    clearTimeout(timeoutId);
-
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-    }
-
-    const html = await response.text();
-
-    if (!html || html.length === 0) {
-      throw new Error('Received empty HTML content');
-    }
-
-    return html;
-  } catch (error) {
-    if (error instanceof Error) {
-      if (error.name === 'AbortError') {
-        throw new Error('Request timeout (10 seconds). URL may be slow or unreachable.');
-      }
-      throw error;
-    }
-    throw new Error('Failed to fetch URL');
-  }
-}
 
 const RESERVED_KEYWORDS = new Set([
   'abstract', 'arguments', 'await', 'boolean', 'break', 'byte', 'case', 'catch',
@@ -69,7 +31,7 @@ app.post('/fetch-url', async (req, res) => {
       return res.status(400).json({ error: 'URL is required' });
     }
 
-    const html = await fetchUrlContent(url);
+    const html = await fetchHtml(url);
     res.json({ html });
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : 'Unknown error';
@@ -210,6 +172,6 @@ app.post('/generate', (req, res) => {
   }
 });
 
-app.listen(PORT, () => {
-  console.log(`Backend server running on http://localhost:${PORT}`);
+app.listen(PORT, HOST, () => {
+  console.log(`Backend server running on http://${HOST}:${PORT}`);
 });
