@@ -9,6 +9,28 @@ interface Locator {
   role?: string;
 }
 
+// Members of the generated classes that an element must not shadow
+const RESERVED_MEMBERS = new Set([
+  'constructor', 'page', 'click', 'fill', 'select', 'getText', 'isVisible', 'isChecked', 'check', 'uncheck',
+]);
+
+const PYTHON_KEYWORDS = new Set([
+  'and', 'as', 'assert', 'async', 'await', 'break', 'class', 'continue', 'def', 'del', 'elif', 'else',
+  'except', 'finally', 'for', 'from', 'global', 'if', 'import', 'in', 'is', 'lambda', 'nonlocal', 'not',
+  'or', 'pass', 'raise', 'return', 'try', 'while', 'with', 'yield',
+]);
+
+// "property" would break the @property decorators that follow it in the class body
+const PYTHON_RESERVED_MEMBERS = new Set([
+  ...PYTHON_KEYWORDS, 'property', 'page', 'click', 'fill', 'select', 'get_text', 'is_visible',
+]);
+
+const CYRILLIC_TO_LATIN: Record<string, string> = {
+  а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ё: 'e', ж: 'zh', з: 'z', и: 'i', й: 'y', к: 'k', л: 'l',
+  м: 'm', н: 'n', о: 'o', п: 'p', р: 'r', с: 's', т: 't', у: 'u', ф: 'f', х: 'kh', ц: 'ts', ч: 'ch', ш: 'sh',
+  щ: 'shch', ъ: '', ы: 'y', ь: '', э: 'e', ю: 'yu', я: 'ya', і: 'i', ї: 'yi', є: 'ye', ґ: 'g', ў: 'u',
+};
+
 export function generatePageObject(html: string, className: string, language: Language = 'typescript'): GeneratorResult {
   const warnings: string[] = [];
 
@@ -36,7 +58,7 @@ export function generatePageObject(html: string, className: string, language: La
       warnings.push('No interactive elements found in HTML. Add buttons, inputs, or links.');
     }
 
-    const locators = generateLocators(elements, warnings);
+    const locators = generateLocators(elements, warnings, language);
     const methods = generateMethods(locators, language);
     const code = buildClass(className, locators, methods, language);
     const exampleTest = buildExampleTest(className, locators, language);
@@ -123,14 +145,13 @@ function findLabel($: any, $el: any): string | null {
   return null;
 }
 
-function generateLocators(elements: any[], warnings: string[]): Record<string, Locator> {
+function generateLocators(elements: any[], warnings: string[], language: Language): Record<string, Locator> {
   const locators: Record<string, Locator> = {};
   const usedNames = new Set<string>();
 
   elements.forEach((el, idx) => {
     try {
-      const name = generateLocatorName(el, idx, usedNames);
-      usedNames.add(name);
+      const name = generateLocatorName(el, idx, usedNames, language);
 
       const locator = generateLocator(el);
       if (locator) {
@@ -146,53 +167,31 @@ function generateLocators(elements: any[], warnings: string[]): Record<string, L
   return locators;
 }
 
-function generateLocatorName(el: any, idx: number, usedNames: Set<string>): string {
-  let name = '';
+function generateLocatorName(el: any, idx: number, usedNames: Set<string>, language: Language): string {
+  // The first attribute that yields a usable identifier wins
+  const sources = [el.dataTestId, el.id, el.name, el.placeholder, el.text?.slice(0, 25), el.ariaLabel];
+  let base = sources.map((source) => camelCase(source)).find((name) => name) || `element${idx}`;
 
-  if (el.dataTestId) {
-    name = camelCase(el.dataTestId) + 'Locator';
-  } else if (el.id) {
-    name = camelCase(el.id) + 'Locator';
-  } else if (el.name) {
-    name = camelCase(el.name) + 'Locator';
-  } else if (el.placeholder) {
-    name = camelCase(el.placeholder) + 'Locator';
-  } else if (el.text && el.text.length > 0) {
-    const candidate = camelCase(el.text.slice(0, 25));
-    name = candidate ? candidate + 'Locator' : `element${idx}Locator`;
-  } else if (el.ariaLabel) {
-    name = camelCase(el.ariaLabel) + 'Locator';
-  } else {
-    name = `element${idx}Locator`;
+  const reserved = language === 'python' ? PYTHON_RESERVED_MEMBERS : RESERVED_MEMBERS;
+  if (reserved.has(memberNames(base, language)[0])) {
+    base += 'Element';
   }
 
-  // Sanitize: remove invalid characters
-  name = name.replace(/[^a-zA-Z0-9_$]/g, '');
-  // Ensure it doesn't start with a number
-  if (/^[0-9]/.test(name)) {
-    name = '_' + name;
-  }
-
-  // Ensure it's not empty after sanitization
-  if (!name) {
-    name = `element${idx}Locator`;
-  }
-
-  // Ensure uniqueness with more robust strategy
-  let finalName = name;
+  // Ensure uniqueness
+  let finalBase = base;
   let counter = 1;
-  while (usedNames.has(finalName)) {
-    const baseName = name.replace('Locator', '').replace(/\d+$/, '');
-    finalName = baseName + counter + 'Locator';
+  while (memberNames(finalBase, language).some((member) => usedNames.has(member))) {
+    finalBase = base.replace(/\d+$/, '') + counter;
     counter++;
-    // Safety check to prevent infinite loop
-    if (counter > 1000) {
-      finalName = `element${idx}Locator`;
-      break;
-    }
   }
 
-  return finalName;
+  memberNames(finalBase, language).forEach((member) => usedNames.add(member));
+  return finalBase + 'Locator';
+}
+
+// Class members that an element adds: a getter and a locator function, or a single Python property
+function memberNames(base: string, language: Language): string[] {
+  return language === 'python' ? [snakeCase(base)] : [base, `${base}Locator`];
 }
 
 function generateLocator(el: any): Locator | null {
@@ -271,7 +270,7 @@ function generateTypeScriptMethods(locators: Record<string, Locator>): string[] 
   // Only generate individual getters for small-medium page objects
   if (locatorCount <= 100) {
     Object.entries(locators).forEach(([name]) => {
-      const getterName = name.replace('Locator', '');
+      const getterName = name.replace(/Locator$/, '');
       methods.push(
         `  get ${getterName}() {`,
         `    return this.${name}();`,
@@ -334,7 +333,7 @@ function generateJavaScriptMethods(locators: Record<string, Locator>): string[] 
 
   if (locatorCount <= 100) {
     Object.entries(locators).forEach(([name]) => {
-      const getterName = name.replace('Locator', '');
+      const getterName = name.replace(/Locator$/, '');
       methods.push(`  get ${getterName}() {`, `    return this.${name}();`, `  }`, ``);
     });
   }
@@ -442,6 +441,12 @@ function snakeCase(str: string): string {
     .replace(/^_(?=[a-z])/, '');
 }
 
+// File name of the class, avoiding modules that cannot be imported (e.g. "import.py")
+function pythonModuleName(className: string): string {
+  const name = snakeCase(className);
+  return PYTHON_KEYWORDS.has(name) ? `${name}_page` : name;
+}
+
 function buildExampleTest(className: string, locators: Record<string, Locator>, language: Language = 'typescript'): string {
   if (language === 'python') return buildPythonTest(className, locators);
   if (language === 'javascript') return buildJavaScriptTest(className, locators);
@@ -528,7 +533,7 @@ function buildPythonTest(className: string, locators: Record<string, Locator>): 
   const lines = [
     `import pytest`,
     `from playwright.async_api import async_playwright`,
-    `from pages.${snakeCase(className)} import ${className}`,
+    `from pages.${pythonModuleName(className)} import ${className}`,
     ``,
     `@pytest.mark.asyncio`,
     `async def test_page_elements():`,
@@ -550,11 +555,17 @@ function buildPythonTest(className: string, locators: Record<string, Locator>): 
   return lines.join('\n');
 }
 
-function camelCase(str: string): string {
-  if (!str || str.length === 0) return '';
+function camelCase(str: string | undefined): string {
+  if (!str) return '';
   return str
     .toLowerCase()
-    .replace(/[^a-z0-9]+(.)/g, (_, c) => c.toUpperCase())
+    .replace(/[\u0400-\u04ff]/g, (c) => CYRILLIC_TO_LATIN[c] ?? ' ')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean)
+    .map((word, i) => (i === 0 ? word : word[0].toUpperCase() + word.slice(1)))
+    .join('')
     .replace(/^[0-9]/, (c) => '_' + c);
 }
 
@@ -695,9 +706,9 @@ function buildPythonProjectStructure(className: string): string {
     '```',
     'my-test-project/',
     '├── pages/',
-    `│   └── ${snakeCase(className)}.py`,
+    `│   └── ${pythonModuleName(className)}.py`,
     '├── tests/',
-    `│   └── test_${snakeCase(className)}.py`,
+    `│   └── test_${pythonModuleName(className)}.py`,
     '├── requirements.txt',
     '└── pytest.ini',
     '```\n',

@@ -46,7 +46,10 @@ function typeCheck(className: string, code: string, exampleTest: string): string
 /** Loads the generated CommonJS class with a page that records the calls made on it. */
 function loadJavaScript(code: string): any {
   const recorder = (calls: string): any =>
-    new Proxy({}, { get: (_, key) => (...args: any[]) => (key === 'toString' ? calls : recorder(`${calls}.${String(key)}(${JSON.stringify(args).slice(1, -1)})`)) });
+    new Proxy({}, {
+      get: (_, key) => (...args: any[]) =>
+        key === 'toString' ? calls : recorder(`${calls}.${String(key)}(${args.map((arg) => JSON.stringify(arg)).join(', ')})`),
+    });
   const module: any = { exports: {} };
   new Function('module', 'require', code)(module, () => ({}));
   return new module.exports(recorder('page'));
@@ -132,5 +135,50 @@ describe('generated output', () => {
 
     expect(typescript.code).not.toContain('  get ');
     expect(typescript.locatorsGenerated).toBe(101);
+  });
+});
+
+describe('element names', () => {
+  it('transliterates Cyrillic text', () => {
+    const { locators, properties } = generateAndCheck('<button>Войти</button><button>Создать счёт</button>');
+
+    expect(locators).toEqual({
+      voytiLocator: 'page.getByRole("button", {"name":"Войти"})',
+      sozdatSchetLocator: 'page.getByRole("button", {"name":"Создать счёт"})',
+    });
+    expect(Object.keys(properties)).toEqual(['voyti', 'sozdat_schet']);
+  });
+
+  it('falls back to a generic name when no identifier can be derived', () => {
+    const { locators } = generateAndCheck('<button>登录</button><button>→</button><button>Zurück</button>');
+
+    expect(Object.keys(locators)).toEqual(['element0Locator', 'element1Locator', 'zuruckLocator']);
+  });
+
+  it('does not collide with class members or keywords', () => {
+    const words = [
+      'page', 'click', 'fill', 'select', 'get-text', 'is-visible', 'is-checked', 'check', 'uncheck',
+      'constructor', 'property', 'self', 'class', 'from', 'None', 'import', 'my', 'my-locator', 'locator', '1', '2-fa',
+    ];
+    const { pageObject, properties } = generateAndCheck(words.map((w) => `<button id="${w}">${w}</button>`).join(''));
+
+    expect(pageObject.page).toBeDefined();
+    expect(pageObject.pageElement.toString()).toBe('page.getByRole("button", {"name":"page"})');
+    expect(typeof pageObject.click).toBe('function');
+    expect(properties).toHaveProperty('page_element');
+    expect(properties).toHaveProperty('property_element');
+  });
+
+  it('keeps names unique', () => {
+    const { locators } = generateAndCheck('<a href="/" id="item">A</a><a href="/" id="item!">B</a><a href="/" id="item1">C</a>');
+
+    expect(Object.keys(locators)).toEqual(['itemLocator', 'item1Locator', 'item2Locator']);
+  });
+
+  it('avoids Python module names that cannot be imported', () => {
+    const { python } = generateAndCheck('<button>Go</button>', 'Import');
+
+    expect(python.exampleTest).toContain('from pages.import_page import Import');
+    expect(python.projectStructure).toContain('import_page.py');
   });
 });

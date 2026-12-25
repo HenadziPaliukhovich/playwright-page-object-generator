@@ -58,6 +58,7 @@ const RESERVED_KEYWORDS = new Set([
   'package', 'private', 'protected', 'public', 'return', 'short', 'static', 'super',
   'switch', 'synchronized', 'this', 'throw', 'throws', 'transient', 'true', 'try',
   'typeof', 'var', 'void', 'volatile', 'while', 'with', 'yield', 'Page', 'Test',
+  'None', 'True', 'False',
 ]);
 
 app.post('/fetch-url', async (req, res) => {
