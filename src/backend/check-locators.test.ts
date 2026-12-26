@@ -5,7 +5,7 @@ import { expect as expectPage } from '@playwright/test';
 import { chromium } from 'playwright';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
-import type { Language, Locator } from '../shared/types.js';
+import type { Language, Locator, PageSettings } from '../shared/types.js';
 import { checkLocators } from './check-locators.js';
 import { generatePageObject } from './generator.js';
 
@@ -103,6 +103,41 @@ describe('checkLocators', () => {
       ['editInRowLocator', 1, undefined], ['payLocator', 1, undefined], ['editLocator', 1, true],
       ['saveLocator', 1, true], ['save1Locator', 1, undefined],
     ]);
+  });
+
+  // The number of matches alone does not show that a locator finds another element than the one it was made for
+  it.each<[string, string, PageSettings?]>([
+    ['the text of a control that is also in other elements', '<table><tr><td>10</td><td>2010</td></tr></table><div role="combobox" data-uid="a">10</div>'],
+    ['the text of a control that is also in options and other controls', `
+      <select data-uid="a"><option>Row</option><option>Two</option></select><a href="/" data-uid="b"><span>Row</span> one</a>
+      <button aria-hidden="true" data-uid="c">Row</button>`],
+    ['a name that another field gets from its placeholder', '<label>Email <input data-uid="a" name="x"></label><input placeholder="Email" data-uid="b">', { prefer: ['role'] }],
+    ['a name that a field of another type has as well', '<label>PIN <input data-uid="a" name="x"></label><label>PIN <input type="password" data-uid="b" name="y"></label>', { prefer: ['role'] }],
+    ['a label with just a list in a web component', '<x-card><template shadowrootmode="open"><label><select data-uid="a"><option>1</option></select></label></template></x-card>'],
+    ['rows with aria-hidden', `<ul aria-hidden="true"><li>One <input placeholder="Amount" data-uid="a"></li><li>Two <input placeholder="Amount" data-uid="b"></li></ul>`],
+    ['a submit button with an empty value', '<input type="submit" value="" data-uid="a"><input type="submit" data-uid="b">'],
+    ['equal elements inside and outside of web components', `
+      <x-card><template shadowrootmode="open"><button data-uid="a">Buy</button></template></x-card>
+      <x-card><template shadowrootmode="open"><button data-uid="b">Buy</button></template></x-card><button data-uid="c">Buy</button>`],
+    ['a frame that shares its id', '<p id="pay"></p><iframe id="pay" title="Card" srcdoc="<button data-uid=a>Pay</button>"></iframe>'],
+    ['an attribute with line breaks', '<button name="a&#10;b&#12;c" data-uid="a"></button>'],
+  ])('confirms that the locators find the right element: %s', async (_, html, settings) => {
+    const { locators } = generatePageObject(html, 'SamplePage', 'typescript', { settings });
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage();
+      await page.setContent(html);
+      const found = [];
+      for (const { code } of locators) {
+        const locator = new Function('page', `return page.${code}`)(page);
+        found.push(...(await locator.evaluateAll((elements: Element[]) => elements.map((el) => el.getAttribute('data-uid')))));
+      }
+      expect(found).toEqual([...html.matchAll(/data-uid="?(\w)/g)].map((match) => match[1]));
+      const checks = await checkLocators(html, locators);
+      expect(checks.map(({ count }) => count)).toEqual(locators.map(() => 1));
+    } finally {
+      await browser.close();
+    }
   });
 
   it('explains how to install a missing browser', () => {

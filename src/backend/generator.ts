@@ -2,7 +2,7 @@ import { buildExampleTest } from './example-test.js';
 import type {
   Changes, GeneratorOptions, GeneratorResult, Language, Locator, PageSettings, SavedElement, SavedPage, Strategy, StyleSettings,
 } from '../shared/types.js';
-import { buildClass, buildFileName, camelCase, componentMember, cssString, isReserved, memberNames, pythonCase, renderLocator } from './code.js';
+import { buildClass, buildFileName, camelCase, componentMember, cssString, isReserved, memberNames, pythonCase, renderLocator, snakeCase } from './code.js';
 import {
   ancestors, displayedChildren, getAttr, getText, isElement, parentElement, parseHtml, shadowRootOf, walk, type Element, type Node,
 } from './dom.js';
@@ -105,9 +105,12 @@ export function generatePageObject(
   html: string,
   className: string,
   language: Language = 'typescript',
-  { pageUrl, names = {}, exclude, settings = {}, previous, reserved = [], component = false }: GeneratorOptions = {}
+  { pageUrl, names = {}, exclude, settings: givenSettings = {}, previous, previousComponents, reserved = [], component = false }: GeneratorOptions = {}
 ): GeneratorResult {
   const warnings: string[] = [];
+  // Names of attributes are in lower case in parsed HTML
+  const testIdAttribute = givenSettings.testIdAttribute?.toLowerCase();
+  const settings = { ...givenSettings, ...(testIdAttribute && { testIdAttribute }) };
 
   try {
     if (!html || typeof html !== 'string') {
@@ -134,7 +137,7 @@ export function generatePageObject(
       warnings.push('A dialog is open on the page. To get a class for the dialog only, limit it to the part [role="dialog"].');
     }
 
-    const members = [...reserved, ...components.map(componentMember)];
+    const members = [...reserved, ...components.map((name) => componentMember(name, language))];
     const all = generateLocators(elements, language, { names, exclude, previous, members, naming: settings.naming }, warnings);
     const included = all.filter((entry) => entry.included);
     const locators: Locators = Object.fromEntries(
@@ -160,6 +163,7 @@ export function generatePageObject(
       generatePageObject(html, name, language, {
         pageUrl,
         component: true,
+        previous: previousComponents?.[name],
         settings: { ...settings, within: settings.components![name], components: undefined },
       }).files.filter(({ kind }) => kind !== 'config')
     );
@@ -181,7 +185,7 @@ export function generatePageObject(
       })),
       elements: all.map(({ base, locator, element, id, included }) => ({
         id,
-        name: language === 'python' ? pythonCase(base) : base,
+        name: shownName(base, language),
         code: renderLocator(locator, language),
         included,
         hidden: element.hidden,
@@ -197,6 +201,9 @@ export function generatePageObject(
     throw new Error(`Failed to generate Page Object: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
+
+// Name of an element for the user
+const shownName = (base: string, language: Language) => (language === 'python' ? snakeCase(base) : base);
 
 // First and last position of an element and its content in the page
 const positions = new WeakMap<Node, [number, number]>();
@@ -373,10 +380,10 @@ function isNotDisplayed(el: Element, parent: Element | undefined): boolean {
 
 function frameSelector(el: Element, nodes: Element[], index: LocatorIndex, root: Element | undefined, testId = DEFAULT_TEST_ID): string {
   const id = stableId(el);
-  if (id) return idSelector(id);
+  if (id && index.get('locator:')?.values.get(idSelector(id))?.length === 1) return idSelector(id);
   const siblings = nodes.filter((node) => node.tagName === 'iframe');
   for (const name of [testId, 'name', 'title', 'src']) {
-    const value = getAttr(el, name);
+    const value = name === 'src' ? stableAddress(el, name) : getAttr(el, name);
     if (value && siblings.filter((node) => getAttr(node, name) === value).length === 1) {
       return `iframe[${name}=${cssString(value)}]`;
     }
@@ -392,11 +399,21 @@ function getStableAttr(el: Element, attribute: 'id' | 'name'): string | undefine
 
 const stableId = (el: Element) => getStableAttr(el, 'id');
 
+// Parameters of an address that belong to one session. Everybody who can read the project would see them.
+const SESSION_PARAMETER =
+  /[?&#;](?:[^=&#;]*(?:token|csrf|xsrf|nonce|session|sessid|signature|secret|password|api_?key)[^=&#;]*|sid|sig|auth|jwt|ticket)=/i;
+
+// The address of a link or frame, unless it is a different one in every session
+function stableAddress(el: Element, attribute: 'href' | 'src'): string | undefined {
+  const value = getAttr(el, attribute);
+  return value && !SESSION_PARAMETER.test(value) ? value : undefined;
+}
+
 // Name that an element gets from its content, including icons, or else from a title
 function getContentName(el: Element): string {
   let name = '';
   let childTitle = '';
-  const skipContent = (child: Node) => isElement(child) && (isHidden(child) || getIconName(child) !== undefined);
+  const skipContent = (child: Node) => isElement(child) && (isHidden(child) || ['select', 'textarea'].includes(child.tagName) || getIconName(child) !== undefined);
   for (const node of walk(el, skipContent, displayedChildren)) {
     if (node.nodeName === '#text') {
       name += getValue(node);
@@ -454,7 +471,7 @@ function describeElement(el: Element, label: Label | undefined, testIdAttribute 
     const defaultText = { submit: 'Submit', reset: 'Reset', image: 'Submit' }[type!] ?? '';
     text = type === 'image'
       ? getAttr(el, 'alt') || getAttr(el, 'title') || defaultText
-      : getAttr(el, 'value') ?? defaultText;
+      : getAttr(el, 'value')?.replace(/\s+/g, ' ').trim() || defaultText || getAttr(el, 'title') || '';
   } else if (tag !== 'select' && tag !== 'textarea') {
     if (NAMED_ROLES.has(role ?? '')) text = getContentName(el);
     else if (isInteractive(el)) text = getText(el);
@@ -468,12 +485,25 @@ function describeElement(el: Element, label: Label | undefined, testIdAttribute 
     id: stableId(el),
     value: getAttr(el, 'value'),
     text,
-    ownText: isInteractive(el) && !['input', 'select', 'textarea'].includes(tag) ? getText(el) : '',
+    ownText: getOwnText(el, type),
     placeholder: getAttr(el, 'placeholder'),
     label,
     role,
     dataTestId: getAttr(el, testIdAttribute),
   };
+}
+
+// Text by which getByText finds an element. Text that is only in its children counts for them, and that of a control for the control.
+function getOwnText(el: Element, type: string | undefined): string {
+  if (el.tagName === 'input') return type === 'submit' || type === 'button' ? (getAttr(el, 'value') ?? '').replace(/\s+/g, ' ').trim() : '';
+  if (['select', 'textarea', 'script', 'style', 'noscript'].includes(el.tagName)) return '';
+  if (isInteractive(el)) return getText(el);
+  if (!el.childNodes.some((child) => child.nodeName === '#text' && getValue(child).trim())) return '';
+  const text = getText(el);
+  const isCounted = [...ancestors(el)].some((ancestor) =>
+    ancestor.tagName === 'head' || (ancestor.tagName !== 'select' && isInteractive(ancestor) && getText(ancestor) === text)
+  );
+  return isCounted ? '' : text;
 }
 
 // Same precedence as Playwright: aria-labelledby, aria-label, then <label>
@@ -493,7 +523,7 @@ function findLabels(nodes: Element[]): Map<Element, Label> {
 
   nodes.forEach((el) => {
     const labelledBy = (getAttr(el, 'aria-labelledby') ?? '').split(/\s+/).map((id) => id && findById(el, id)).find(Boolean);
-    const text = (labelledBy && getText(labelledBy)) || getAttr(el, 'aria-label')?.trim();
+    const text = (labelledBy && getText(labelledBy)) || getAttr(el, 'aria-label')?.replace(/\s+/g, ' ').trim();
     if (text) labels.set(el, { text, fullText: text, name: text });
   });
 
@@ -574,7 +604,7 @@ function generateLocators(
         locator = scope;
       } else {
         preferred = locator;
-        locator = { ...locator, nth: matches.indexOf(el) };
+        locator = { ...locator, nth: inSearchOrder(matches).indexOf(el) };
       }
     } else if (!isUnnamedControl(el) && getOptions(el, true).every((option) => option.matches.length > 1)) {
       // Once a dialog or menu opens, a hidden element with the same name would match as well
@@ -601,9 +631,10 @@ function generateLocators(
     const { idx, el, locator, preferred, name } = draft;
     const saved = known.get(draft);
     const autoName = saved?.name ?? makeUnique(name + (locator.row ? 'InRow' : ''), usedNames, counters, language);
-    const base = names[idx] === undefined ? autoName : checkName(names[idx], language);
+    const isKept = names[idx] === undefined || names[idx] === shownName(autoName, language);
+    const base = isKept ? autoName : checkName(names[idx], language);
     if (!excluded.has(idx)) {
-      if (isUnnamedControl(el)) unnamed.push(language === 'python' ? pythonCase(base) : `${base}Locator`);
+      if (isUnnamedControl(el)) unnamed.push(language === 'python' ? snakeCase(base) : `${base}Locator`);
       if (preferred) {
         const code = renderLocator(preferred, language);
         ambiguous.set(code, (ambiguous.get(code) ?? 0) + 1);
@@ -646,7 +677,7 @@ interface Draft {
 
 function describeSaved(name: string, included: boolean, locator: Locator, el: ElementInfo): SavedElement {
   const optional = {
-    type: el.type, id: el.id, nameAttribute: el.name, testId: el.dataTestId, href: getAttr(el.node, 'href'),
+    type: el.type, id: el.id, nameAttribute: el.name, testId: el.dataTestId, href: stableAddress(el.node, 'href'),
     submits: isSubmitButton(el) && closestForm(el) !== undefined,
   };
   return { name, included, locator, tag: el.tag, ...Object.fromEntries(Object.entries(optional).filter(([, value]) => value)) };
@@ -737,7 +768,7 @@ function checkName(name: string, language: Language): string {
 }
 
 // Role of a control without a role attribute that is found by its label. Buttons and links are handled earlier.
-function getNativeRole({ node, tag, type }: ElementInfo): string | undefined {
+function getNativeRole({ node, tag, type }: ElementInfo, all: boolean): string | undefined {
   if (tag === 'textarea') return 'textbox';
   if (tag === 'select') return getAttr(node, 'multiple') !== undefined || Number(getAttr(node, 'size')) > 1 ? 'listbox' : 'combobox';
   if (tag !== 'input') return undefined;
@@ -748,7 +779,8 @@ function getNativeRole({ node, tag, type }: ElementInfo): string | undefined {
     case 'number': return 'spinbutton';
     case 'range': return 'slider';
     case 'search': return 'searchbox';
-    default: return undefined;
+    // Playwright gives these a role that the user would not expect
+    default: return all ? 'textbox' : undefined;
   }
 }
 
@@ -879,7 +911,8 @@ function* cardsOf(el: ElementInfo): Generator<Row> {
 function findInRows(el: ElementInfo, matches: ElementInfo[]): { members: ElementInfo[]; row?: Locator['row'] } {
   // The menus of the rows can be closed, but then they are all closed
   if (el.hidden && matches.some((match) => !match.hidden)) return { members: [] };
-  const row = rowOf(el);
+  // Rows with aria-hidden have no role
+  const row = el.roleHidden && !el.hidden ? undefined : rowOf(el);
   let members: ElementInfo[] = [];
   if (row) {
     members = matches.filter((match) => rowOf(match)?.role === row.role);
@@ -943,6 +976,22 @@ function findScope(el: ElementInfo): Locator | undefined {
   return undefined;
 }
 
+// Playwright finds the elements outside of shadow roots first, and then those in each of them
+function inSearchOrder(matches: ElementInfo[]): ElementInfo[] {
+  // Positions of the hosts around an element, from the outside in
+  const hostsOf = ({ node }: ElementInfo) => {
+    const hosts: number[] = [];
+    for (let root = shadowRootOf(node); root; root = shadowRootOf(root.parentNode!)) hosts.unshift(positions.get(root.parentNode!)![0]);
+    return hosts;
+  };
+  const described = matches.map((match) => ({ match, hosts: hostsOf(match) }));
+  return described.sort((a, b) => {
+    const depth = a.hosts.findIndex((host, i) => host !== b.hosts[i]);
+    if (depth >= 0) return depth < b.hosts.length ? a.hosts[depth] - b.hosts[depth] : 1;
+    return a.hosts.length < b.hosts.length ? -1 : positions.get(a.match.node)![0] - positions.get(b.match.node)![0];
+  }).map(({ match }) => match);
+}
+
 // Buttons and links, usually with just an icon, that offer nothing better than CSS
 function isUnnamedControl(el: ElementInfo): boolean {
   return (el.role === 'button' || el.role === 'link')
@@ -990,8 +1039,10 @@ function getCandidates(el: ElementInfo, all = false): Candidate[] {
   }
 
   // 3. Try semantic roles
-  const role = el.role ?? getNativeRole(el);
-  const accessibleName = el.label?.name ?? (NAMED_ROLES.has(role ?? '') ? el.text : '');
+  const role = el.role ?? getNativeRole(el, all);
+  let accessibleName = el.label?.name ?? (NAMED_ROLES.has(role ?? '') ? el.text : '');
+  // Fields without a label get a name from these, so they can match the locator of another one
+  if (all && !accessibleName) accessibleName = getAttr(el.node, 'title')?.trim() || el.placeholder?.trim() || '';
   // Controls with aria-hidden are displayed, but have no role
   if (role && accessibleName && (el.hidden || !el.roleHidden)) {
     add({ method: 'getByRole', role, value: accessibleName });
@@ -1021,7 +1072,7 @@ function getCandidates(el: ElementInfo, all = false): Candidate[] {
   }
 
   // 7. Last resort: CSS selector by link target or tag
-  const href = el.tag === 'a' && getAttr(el.node, 'href');
+  const href = el.tag === 'a' && stableAddress(el.node, 'href');
   if ((all || candidates.length === 0) && href) {
     add({ method: 'locator', value: `a[href=${cssString(href)}]` });
   }

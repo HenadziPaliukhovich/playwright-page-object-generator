@@ -53,6 +53,10 @@ beforeAll(async () => {
           fetch('http://${internalBase}/fetch').then(() => add('leaked'), () => add('refused'));
           fetch('/redirect').then(() => add('leaked'), () => add('refused'));
           new WebSocket('ws://${internalBase}/socket').onerror = () => add('refused');</script>`);
+      case '/moving':
+        return page(`<button>Old</button><script>setTimeout(() => (location = '/child'), 800)</script>`);
+      case '/long-link':
+        return page(`<a href="/go?to=${'x'.repeat(3000)}">Partner</a>`);
       case '/redirect':
         return res.writeHead(302, { location: `http://${internalBase}/redirect` }).end();
       case '/script-redirect':
@@ -88,6 +92,17 @@ describe('renderPage', () => {
     expect(result.elements.map(({ name, hidden }) => [name, hidden])).toEqual([['hidden', true], ['covered', false], ['below', false]]);
     expect(result.exampleTest).toContain('belowLocator');
     expect(result.exampleTest).not.toMatch(/(hidden|covered)Locator/);
+  });
+
+  it('waits for a page that moves on to another one by itself', async () => {
+    expect((await render('/moving')).html).toContain('"Quoted" &amp; safe');
+  });
+
+  it('includes links with a very long address', async () => {
+    const { html, result } = await render('/long-link');
+
+    expect(result.locators.map(({ code }) => code)).toEqual([`getByRole('link', { name: 'Partner' })`]);
+    expect(html).not.toContain('xxxxx');
   });
 
   it('includes the content of frames', async () => {

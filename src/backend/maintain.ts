@@ -3,18 +3,19 @@ import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { Page } from 'playwright';
 import type {
-  Changes, GeneratorResult, Language, LiveCheck, PageCheck, PageSettings, SavedPage,
+  Changes, GeneratorResult, Language, LiveCheck, LoadedPage, PageCheck, PageSettings, SavedPage,
 } from '../shared/types.js';
 import { LANGUAGES } from '../shared/validation.js';
 import { memberNames } from './code.js';
 import { DEFAULT_TEST_ID, generatePageObject, InvalidInputError } from './generator.js';
 import { parseLocators, parseUrlOf, toLocator, type ParsedLocator } from './locator-parser.js';
-import { findConflict, pageFile, readConfig, readSavedPage, readSavedPages, readSource, saveToProject } from './project-store.js';
+import { findConflict, pageFile, readConfig, readSavedPage, readSavedComponents, readSavedPages, readSource, saveToProject } from './project-store.js';
 import { getAddressCheck, loadPage, withPage } from './render-page.js';
-import { findOwnMembers, generatedPartOf, hashOfGeneratedPart, replaceGeneratedPart } from './source-code.js';
+import { findGeneratedMembers, findOwnMembers, generatedPartOf, hashOfGeneratedPart, replaceGeneratedPart } from './source-code.js';
 
 const PARALLEL_PAGES = 3;
 const MIN_LOST_ELEMENTS = 3;
+const MAX_LOST_METHODS = 10;
 
 /** A class to generate, update or check, with everything needed to open its page. */
 export interface Target {
@@ -62,11 +63,11 @@ export async function listTargets(dir: string, names: string[] = [], overrides: 
 /** Opens the page of a class and generates it. The elements of an earlier version keep their names. */
 export async function generateFromPage(
   dir: string, { name, language, url, settings }: Target, options: { names?: Record<number, string>; exclude?: number[] } = {}
-): Promise<GeneratorResult & { html: string }> {
+): Promise<GeneratorResult & LoadedPage> {
   if (!url) throw new InvalidInputError(`The address of ${name} is not known. Generate it from its address first.`);
   const page = await loadPage(url, { ...settings, baseDir: dir, parts: partsOf(settings) });
   const result = await generateForProject(dir, page.html, { name, language, url, settings }, options);
-  return { ...result, html: page.html, warnings: [...page.warnings, ...result.warnings] };
+  return { ...result, ...page, warnings: [...page.warnings, ...result.warnings] };
 }
 
 /** Selectors that have to be marked in the HTML for the generator. */
@@ -86,6 +87,7 @@ export async function generateForProject(
     pageUrl: url,
     settings,
     previous: saved,
+    previousComponents: await readSavedComponents(dir, settings),
     reserved: source === undefined ? [] : findOwnMembers(source),
     component: saved?.component,
   });
@@ -129,7 +131,7 @@ export async function updatePages(dir: string, targets: Target[], options: Updat
 }
 
 async function applyUpdate(
-  dir: string, { name, language, saved }: Target, result: GeneratorResult, { dryRun, force }: UpdateOptions
+  dir: string, { name, language, saved }: Target, result: GeneratorResult & LoadedPage, { dryRun, force }: UpdateOptions
 ): Promise<PageUpdate> {
   const file = pageFile(name, language);
   const source = await readSource(dir, name, language);
@@ -142,7 +144,8 @@ async function applyUpdate(
 
   const removed = changes?.removed ?? [];
   const before = saved?.elements.filter(({ included }) => included).length ?? 0;
-  if (!force && removed.length >= MIN_LOST_ELEMENTS && removed.length > before / 2) {
+  const isOtherPage = removed.length >= MIN_LOST_ELEMENTS || (result.isRedirected && removed.length > 0);
+  if (!force && isOtherPage && removed.length > before / 2) {
     return {
       ...update,
       error: `${removed.length} of ${before} elements are gone. The page may show an error or a login instead. If the change is right, use --force.`,
@@ -153,10 +156,25 @@ async function applyUpdate(
   if (source === undefined) {
     update.action = 'created';
   } else {
+    const lost = await findLostMethods(dir, source, result.code, language, removed);
+    if (lost.length > 0) update.warnings = [...warnings, `These generated members are gone: ${lost.join(', ')}`];
     update.action = replaceGeneratedPart(source, `${result.code}\n`) === source ? 'unchanged' : 'updated';
   }
   if (!dryRun) await saveToProject(dir, result);
   return update;
+}
+
+// Methods that the new version of a class does not have or calls something else, for example because of a second form
+async function findLostMethods(
+  dir: string, source: string, code: string, language: Language, removed: Changes['removed']
+): Promise<string[]> {
+  const known = new Set([...findGeneratedMembers(code), ...findOwnMembers(source), ...removed.flatMap(({ name }) => memberNames(name, language))]);
+  const lost = findGeneratedMembers(source).filter((name) => !known.has(name));
+  const usages = await findUsages(dir, lost, language);
+  return lost.filter((name) => usages[name]).concat(lost.filter((name) => !usages[name]))
+    .slice(0, MAX_LOST_METHODS)
+    .map((name) => (usages[name] ? `${name} (still used in ${usages[name].slice(0, 3).join(', ')})` : name))
+    .concat(lost.length > MAX_LOST_METHODS ? `${lost.length - MAX_LOST_METHODS} more` : []);
 }
 
 /** Finds the lines of the project that use elements of a class. */
@@ -220,7 +238,8 @@ async function checkSource({ name, file, source, language, url, settings, dir }:
   const check: PageCheck = { name, file, url, warnings: [], locators: [] };
   if (!url) return { ...check, error: 'The address of the page is not known. Add it with --url.' };
   const locators = parseLocators(source, language);
-  if (locators.length === 0) return { ...check, error: 'No Playwright locators found in this file' };
+  // A page can have all its elements in components
+  if (locators.length === 0 && hashOfGeneratedPart(source) === undefined) return { ...check, error: 'No Playwright locators found in this file' };
 
   // Several matches are fine for handwritten locators, which are often meant for lists
   const isGenerated = generatedPartOf(source);
@@ -255,9 +274,12 @@ async function checkLocator(
     const hidden = await countAll(true);
     return { ...result, status: hidden > 0 ? 'hidden' : 'missing', count: hidden };
   } catch (error) {
-    // Only a locator that Playwright cannot read is skipped. Other errors, such as a crash, concern the whole page.
-    if (!/selector|SyntaxError/.test(messageOf(error).split('\n')[0])) throw new Error(messageOf(error).split('\n')[0]);
-    return { ...result, status: 'skipped' };
+    const [reason] = messageOf(error).split('\n');
+    // A test can register engines of its own
+    if (reason.includes('Unknown engine')) return { ...result, status: 'skipped' };
+    // A selector that Playwright cannot read finds nothing. Other errors, such as a crash, concern the whole page.
+    if (/selector|SyntaxError/.test(reason)) return { ...result, status: 'missing', count: 0 };
+    throw new Error(reason);
   }
 }
 

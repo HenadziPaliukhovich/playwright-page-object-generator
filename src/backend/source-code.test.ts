@@ -48,6 +48,27 @@ describe('generated part of a class', () => {
     expect(replaceGeneratedPart(moved, next)).toBe(moved);
   });
 
+  it.each<[Language, string]>([
+    ['typescript', `import {\n  first,\n  second,\n} from './helpers';\n`],
+    ['python', 'from helpers import (\n    first,\n    second,\n)\n'],
+  ])('adds imports next to those that take several lines in %s', (language, own) => {
+    const html = '<header><a href="/a">A</a></header><button>Go</button>';
+    const old = generate(html, language);
+    const position = old.indexOf('\n', old.indexOf('import')) + 1;
+    const updated = replaceGeneratedPart(
+      old.slice(0, position) + own + old.slice(position), generate(html, language, { HeaderComponent: 'header' })
+    );
+
+    expect(updated).toContain(own);
+    expect(updated.match(/^.*import .*HeaderComponent.*$/gm)).toHaveLength(1);
+  });
+
+  it('does not end in the text of the page', () => {
+    const next = generate('<input placeholder="a\u2028// #endregion"><button>Go</button>');
+    expect(replaceGeneratedPart(next, next)).toBe(next);
+    expect(replaceGeneratedPart(generate('<button>Go</button>'), next)).toBe(next);
+  });
+
   it('is missing in handwritten classes', () => {
     expect(hashOfGeneratedPart('export class LoginPage {}')).toBeUndefined();
   });

@@ -1,5 +1,5 @@
 import type { Language, Locator } from '../shared/types.js';
-import { camelCase, memberNames, pythonCase, snakeCase } from './code.js';
+import { camelCase, memberNames, snakeCase } from './code.js';
 import { getAttr } from './dom.js';
 import type { ElementInfo, Locators } from './generator.js';
 
@@ -109,7 +109,7 @@ export function isSubmitButton({ tag, type }: ElementInfo): boolean {
 export function buildFormMethods(forms: Form[], language: Language): string[] {
   return forms.flatMap(({ fillName, fields, submitName, submitButton }) => {
     if (language === 'python') {
-      const names = fields.map(({ name }) => pythonCase(name));
+      const names = fields.map(({ name }) => snakeCase(name));
       return [
         `    def ${snakeCase(fillName)}(self, *, ${names.map((name) => `${name}=None`).join(', ')}):`,
         ...fields.flatMap(({ kind }, i) => [
@@ -117,7 +117,7 @@ export function buildFormMethods(forms: Form[], language: Language): string[] {
           `            self.${names[i]}.${snakeCase(ACTIONS[kind])}(${kind === 'radio' ? '' : names[i]})`,
         ]),
         ``,
-        ...(submitName ? [`    def ${snakeCase(submitName)}(self):`, `        self.${pythonCase(submitButton!)}.click()`, ``] : []),
+        ...(submitName ? [`    def ${snakeCase(submitName)}(self):`, `        self.${snakeCase(submitButton!)}.click()`, ``] : []),
       ];
     }
 

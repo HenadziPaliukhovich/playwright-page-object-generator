@@ -130,6 +130,51 @@ describe('updatePages', () => {
     expect((await update({ force: true }))[0].changes!.removed).toHaveLength(4);
   });
 
+  it('does not replace a small class with the page that it was redirected to', async () => {
+    const storageState = await saveLogin(dir, 'site', {
+      cookies: [{ name: 'session', value: 'secret', domain: 'localhost', path: '/', expires: -1, httpOnly: true, secure: false, sameSite: 'Lax' }], origins: [],
+    });
+    configure({ storageState, pages: [{ name: 'PrivatePage', url: `${base}/private` }] });
+    await update();
+    const before = read('pages/PrivatePage.ts');
+    await saveLogin(dir, 'site', { cookies: [], origins: [] });
+
+    expect((await update())[0].error).toContain('1 of 1 elements are gone');
+    expect(read('pages/PrivatePage.ts')).toBe(before);
+  });
+
+  it('says which generated methods are gone', async () => {
+    const html = LOGIN.replace('<form>', '<form id="login">');
+    pages['/login'] = html;
+    configureLogin();
+    await update();
+    writeFileSync(file('tests/LoginPage.spec.ts'), 'await page.fillForm({ email: "a" });\n');
+    pages['/login'] = html + '<form id="news"><input id="news-email" placeholder="News"><button>Subscribe</button></form>';
+
+    const [{ warnings, action }] = await update();
+    expect(action).toBe('updated');
+    expect(warnings.join()).toContain('fillForm (still used in tests/LoginPage.spec.ts:1), submitForm');
+    expect((await update())[0].warnings.join()).not.toContain('fillForm');
+  });
+
+  it('leaves a component of the user alone and restores a deleted one completely', async () => {
+    pages['/a'] = '<header><a href="/">Home</a><button>Search</button></header><main><button>Pay</button></main>';
+    configure({ components: { HeaderComponent: 'header' }, pages: [{ name: 'FirstPage', url: `${base}/a` }] });
+    mkdirSync(file('pages'));
+    writeFileSync(file('pages/HeaderComponent.ts'), 'export class HeaderComponent {}');
+    await update();
+    expect(read('pages/HeaderComponent.ts')).toBe('export class HeaderComponent {}');
+    expect(existsSync(file('.page-objects/HeaderComponent.json'))).toBe(false);
+    expect(await update()).toMatchObject([{ name: 'FirstPage', action: 'unchanged' }]);
+
+    rmSync(file('pages/HeaderComponent.ts'));
+    await update();
+    pages['/a'] = pages['/a'].replace('Home', 'Start');
+    rmSync(file('pages/HeaderComponent.ts'));
+    await update(undefined, 'FirstPage');
+    expect(await update()).toMatchObject([{ action: 'unchanged' }, { name: 'HeaderComponent', action: 'unchanged' }]);
+  });
+
   it('keeps a locator with the row as a parameter when only one row is left', async () => {
     const table = (...names: string[]) => `<table>${names.map((name) => `<tr><td>${name}</td><td><button>Edit</button></td></tr>`).join('')}</table>`;
     pages['/login'] = table('Ann', 'Bob');
@@ -228,6 +273,21 @@ describe('checkPages', () => {
     const result = await checkFile(file('Own.ts'), undefined, { allowLocal: true }, dir);
     expect(result.locators.map(({ status, count }) => [status, count])).toEqual([['ok', 1], ['ok', 2], ['missing', 0]]);
     expect((await checkFile(file('Own.ts'), `${base}/missing`, { allowLocal: true }, dir)).error).toContain('HTTP 404');
+  });
+
+  it('reports a selector that no test could use', async () => {
+    writeFileSync(file('Own.ts'), `class Own { ok = this.page.locator('input').first(); broken = this.page.locator('a['); own = this.page.locator('_my=a'); }`);
+
+    const result = await checkFile(file('Own.ts'), `${base}/login`, { allowLocal: true }, dir);
+    expect(result.locators.map(({ status }) => status)).toEqual(['ok', 'missing', 'skipped']);
+  });
+
+  it('accepts a generated class without locators', async () => {
+    pages['/a'] = '<header><a href="/">Home</a><button>Search</button></header><p>Text</p>';
+    configure({ components: { HeaderComponent: 'header' }, pages: [{ name: 'TextPage', url: `${base}/a` }] });
+    await update();
+
+    expect((await check()).map(({ error }) => error)).toEqual([undefined, undefined]);
   });
 
   it('does not pass when the page breaks while it is checked', async () => {

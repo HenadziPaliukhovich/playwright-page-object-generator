@@ -1,4 +1,4 @@
-import type { Browser, BrowserContext } from 'playwright';
+import type { Browser, BrowserContext, Page } from 'playwright';
 import type { LoadSettings } from '../shared/types.js';
 import { launchBrowser } from './browser.js';
 import { parseUrl } from './fetch-html.js';
@@ -34,7 +34,9 @@ export async function startLogin(url: string, settings: LoadSettings = {}): Prom
     const opened = browser;
     const closed = new Promise<void>((resolve) => {
       opened.on('disconnected', () => resolve());
-      page.on('close', () => context.pages().length === 0 && resolve());
+      const endWithLastPage = (opened: Page) => opened.on('close', () => context.pages().length === 0 && browser!.close().catch(() => {}));
+      context.pages().forEach(endWithLastPage);
+      context.on('page', endWithLastPage);
     });
     return {
       read: () => context.storageState({ indexedDB: true }),

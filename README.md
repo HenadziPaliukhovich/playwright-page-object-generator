@@ -116,7 +116,7 @@ npx playwright-page-object-generator check
 
 ### Your own code is safe
 
-`update` replaces what is between `#region Generated` and `#endregion`. It recognises elements that changed their text or position, so they keep their names. It stops with a message, and writes nothing to that class, if you edited the generated part or if most elements are gone, for example because the page shows an error.
+`update` replaces what is between `#region Generated` and `#endregion`. It recognises elements that changed their text or position, so they keep their names. It stops with a message, and writes nothing to that class, if you edited the generated part or if most elements are gone, for example because the page shows an error. It also names generated methods that are gone or have another name now, and the tests that still use them.
 
 What the generator knows about each class is in `.page-objects/`. Commit this folder.
 

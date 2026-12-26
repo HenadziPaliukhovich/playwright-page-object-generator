@@ -114,18 +114,29 @@ export function findConflict(saved: SavedPage | undefined, source: string | unde
     : null;
 }
 
+/** Leaves out the components that the project already has. The description of a component comes after its class. */
+export function withoutExistingComponents(dir: string, files: ProjectFile[]): ProjectFile[] {
+  return files.filter((file, i) => {
+    const component = file.kind === 'state' ? files[i - 1] : file;
+    return component.kind !== 'component' || component === files[0] || !existsSync(path.join(dir, component.path));
+  });
+}
+
+/** Descriptions of the components that the project has. */
+export async function readSavedComponents(dir: string, { components = {} }: PageSettings): Promise<Record<string, SavedPage | undefined>> {
+  return Object.fromEntries(await Promise.all(Object.keys(components).map(async (name) => [name, await readSavedPage(dir, name)])));
+}
+
 /**
  * Writes a generated class to the project. Files of the user stay as they are: code outside of the generated part,
  * existing tests, components and configuration files. Returns the paths of the files that changed.
  */
 export async function saveToProject(dir: string, result: GeneratorResult): Promise<string[]> {
   const [main] = result.files;
-  // The components come first, each with its own state
-  const state = result.files.findLast(({ kind }) => kind === 'state');
   const written: string[] = [];
   const isNew = !existsSync(path.join(dir, main.path));
 
-  for (const file of result.files) {
+  for (const file of withoutExistingComponents(dir, result.files)) {
     // The user may have moved or deleted the example test since
     if (!isNew && (file.kind === 'test' || file.kind === 'config')) continue;
     const target = path.join(dir, file.path);
@@ -133,7 +144,7 @@ export async function saveToProject(dir: string, result: GeneratorResult): Promi
     let { content } = file;
     if (file === main) {
       if (existing !== undefined) content = replaceGeneratedPart(existing, content);
-    } else if (existing !== undefined && file !== state) {
+    } else if (existing !== undefined && file.kind !== 'state') {
       continue;
     }
     if (content === existing) continue;

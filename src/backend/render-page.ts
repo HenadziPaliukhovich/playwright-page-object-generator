@@ -13,6 +13,7 @@ const NAVIGATION_TIMEOUT_MS = 30_000;
 // Pages that never stop loading or changing are read as they are after this time
 const SETTLE_TIMEOUT_MS = 5_000;
 const QUIET_MS = 500;
+const MAX_PAGE_CHANGES = 5;
 const ACTION_TIMEOUT_MS = 10_000;
 // Longer values, such as embedded images, are of no use for locators
 const MAX_ATTRIBUTE_LENGTH = 2_000;
@@ -50,12 +51,12 @@ export async function loadPage(url: string, options: LoadOptions = {}): Promise<
 export async function renderPage(
   url: string, isAllowed: AddressCheck = isPublicAddress, options: LoadOptions = {}
 ): Promise<LoadedPage> {
-  return withPage(url, isAllowed, options, async (page, warnings) => {
+  return withPage(url, isAllowed, options, async (page, warnings, isRedirected) => {
     const html = await readHtml(page, options.parts);
     if (Buffer.byteLength(html) > MAX_RESPONSE_BYTES) {
       throw new Error(`Page is too large (limit: ${MAX_RESPONSE_BYTES / 1024 / 1024} MB)`);
     }
-    return { html, warnings };
+    return { html, warnings, ...(isRedirected && { isRedirected }) };
   });
 }
 
@@ -102,7 +103,7 @@ function invalidSelector(selector: string, error: unknown): Error {
 
 /** Opens the page as the settings say, waits until it is ready and passes it on. */
 export async function withPage<T>(
-  url: string, isAllowed: AddressCheck, options: LoadOptions, use: (page: Page, warnings: string[]) => Promise<T>
+  url: string, isAllowed: AddressCheck, options: LoadOptions, use: (page: Page, warnings: string[], isRedirected: boolean) => Promise<T>
 ): Promise<T> {
   const target = parseUrl(url, undefined, isAllowed);
   const contextOptions = await getContextOptions(options, target);
@@ -121,12 +122,13 @@ export async function withPage<T>(
       const warnings: string[] = [];
       const { origin, pathname } = new URL(page.url());
       const isSamePath = pathname.replace(/\/$/, '') === target.pathname.replace(/\/$/, '');
-      if (origin !== 'null' && (origin !== target.origin || !isSamePath)) {
+      const isRedirected = origin !== 'null' && (origin !== target.origin || !isSamePath);
+      if (isRedirected) {
         warnings.push(
           `The page redirected to ${origin}${pathname}. ${options.storageState ? 'If you see a login page, your saved login has expired: log in again.' : 'If the page needs a login, use a saved login.'}`
         );
       }
-      return await use(page, warnings);
+      return await use(page, warnings, isRedirected);
     } finally {
       await browser.close();
     }
@@ -222,8 +224,19 @@ async function open(page: Page, target: URL, proxy: FilteringProxy): Promise<voi
 
 // Waits until the scripts of the page have finished building it
 async function settle(page: Page): Promise<void> {
-  await page.waitForLoadState('networkidle', { timeout: SETTLE_TIMEOUT_MS }).catch(() => {});
-  await page.evaluate(
+  for (let attempt = 1; ; attempt++) {
+    await page.waitForLoadState('networkidle', { timeout: SETTLE_TIMEOUT_MS }).catch(() => {});
+    try {
+      return await waitUntilQuiet(page);
+    } catch (error) {
+      // The page went on to another one by itself, for example after a login
+      if (attempt === MAX_PAGE_CHANGES || !(error instanceof Error && error.message.includes('context was destroyed'))) throw error;
+    }
+  }
+}
+
+function waitUntilQuiet(page: Page): Promise<void> {
+  return page.evaluate(
     ([quiet, limit]) => new Promise<void>((resolve) => {
       let timer = setTimeout(resolve, quiet);
       new MutationObserver(() => {
@@ -257,6 +270,10 @@ async function snapshot(frame: Frame): Promise<string> {
     if (!isElement(node)) continue;
     if (node.tagName === 'script' || node.tagName === 'style') node.childNodes = [];
     const position = node.attrs.find((attr) => attr.name === FRAME_ATTRIBUTE)?.value;
+    // A link without an address would not be a link
+    node.attrs.forEach((attr) => {
+      if (attr.name === 'href' && (attr.value.length > MAX_ATTRIBUTE_LENGTH || attr.value.startsWith('data:'))) attr.value = '';
+    });
     node.attrs = node.attrs.filter(({ name, value }) => value.length <= MAX_ATTRIBUTE_LENGTH && !value.startsWith('data:') && !(name === 'd' && node.tagName === 'path'));
     if (position === undefined) continue;
     node.attrs = node.attrs.filter((attr) => attr.name !== FRAME_ATTRIBUTE && attr.name !== 'srcdoc');

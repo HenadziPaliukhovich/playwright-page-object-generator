@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Update** adds the import of a new component also in Python classes and next to imports that take several lines.
+- **Update** does not replace a small class when the page redirects to another one, such as a login. It says which generated methods, such as `fillForm`, are gone or renamed.
+- A component that you wrote yourself is left alone, and one that you deleted gets its earlier names back.
+- **Check** reports selectors that Playwright cannot read as broken, and accepts pages whose elements are all in components.
+- Locators by text, role or position find the right element when a page has the same text, placeholder or button elsewhere, also in web components.
+- Names that end with "locator" work in form methods, in Python, and when they are saved in the web app.
+- Pages that move on to another page by themselves, very long links, and test id attributes in capital letters.
+- Addresses with values of one session are not used in classes or in `.page-objects/`.
+- Closing the login window ends its browser.
+- `generate --project` does not replace the description of a class in another language.
+
 ## 1.0.0
 
 ### Added
