@@ -52,3 +52,10 @@ playwright-report/
 # Local documentation (not published)
 *.md
 !README.md
+!CHANGELOG.md
+
+# Saved logins
+.auth/
+
+# Packed npm package
+*.tgz

@@ -1,29 +1,51 @@
 {
   "name": "playwright-page-object-generator",
-  "version": "0.1.0",
-  "description": "Turn a web page into ready-to-use Playwright Page Object classes",
+  "version": "1.0.0",
+  "description": "Create Playwright page objects from real web pages, keep them up to date, and check their locators",
+  "keywords": [
+    "playwright",
+    "page-object",
+    "page-object-model",
+    "test-automation",
+    "locators",
+    "codegen",
+    "e2e"
+  ],
+  "license": "MIT",
   "type": "module",
+  "bin": {
+    "playwright-page-object-generator": "dist/cli.js",
+    "page-objects": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "CHANGELOG.md"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/HenadziPaliukhovich/playwright-page-object-generator.git"
+  },
   "scripts": {
-    "start": "vite build --logLevel warn && tsx src/backend/server.ts",
+    "start": "npm run build && node dist/cli.js ui",
     "dev": "concurrently \"npm run dev:backend\" \"npm run dev:frontend\"",
     "dev:backend": "tsx watch src/backend/server.ts",
     "dev:frontend": "vite",
-    "build": "tsc && vite build",
-    "preview": "vite preview",
+    "clean": "node -e \"fs.rmSync('dist', { recursive: true, force: true })\"",
+    "build": "tsc && npm run clean && vite build --logLevel warn && tsc -p tsconfig.build.json",
     "type-check": "tsc --noEmit",
     "test": "vitest run",
     "test:e2e": "playwright test --config e2e/playwright.config.ts",
-    "generate": "tsx src/cli.ts"
+    "test:package": "node e2e/package.mjs",
+    "generate": "tsx src/cli.ts generate",
+    "prepack": "npm run build"
   },
   "dependencies": {
-    "cors": "^2.8.5",
     "express": "^4.18.2",
     "parse5": "^8.1.1",
     "playwright": "^1.66.1"
   },
   "devDependencies": {
     "@playwright/test": "^1.66.1",
-    "@types/cors": "^2.8.19",
     "@types/express": "^4.17.21",
     "@types/node": "^22.20.8",
     "@types/react": "^18.2.37",

@@ -1,18 +1,29 @@
-import type { Language, ProjectFile } from '../shared/types.js';
+import type { Language, LoadSettings, ProjectFile, SavedPage } from '../shared/types.js';
 
 export const PROJECT_FOLDER = 'playwright-tests';
 
+/** Folder with a file for each class that says what it was generated from. Updates need it. */
+export const STATE_FOLDER = '.page-objects';
+
 /** Lists the files of a new Playwright project that contains the class and its example test. */
 export function buildProjectFiles(
-  className: string, fileName: string, code: string, exampleTest: string, language: Language
+  className: string, fileName: string, code: string, exampleTest: string, language: Language, state: SavedPage,
+  componentFiles: ProjectFile[]
 ): ProjectFile[] {
-  const pageFile = { path: `pages/${fileName}`, content: `${code}\n` };
+  const pageFile: ProjectFile = { path: `pages/${fileName}`, content: `${code}\n`, kind: state.component ? 'component' : 'page' };
+  const stateFile: ProjectFile = {
+    path: `${STATE_FOLDER}/${className}.json`, content: serializeState(state), kind: 'state',
+  };
+  if (state.component) return [pageFile, stateFile];
+
   if (language === 'python') {
     return [
       pageFile,
-      { path: `tests/test_${fileName}`, content: `${exampleTest}\n` },
-      { path: 'requirements.txt', content: 'pytest-playwright>=0.7\n' },
-      { path: 'pytest.ini', content: '[pytest]\npythonpath = .\ntestpaths = tests\n' },
+      { path: `tests/test_${fileName}`, content: `${exampleTest}\n`, kind: 'test' },
+      ...componentFiles,
+      stateFile,
+      { path: 'requirements.txt', content: 'pytest-playwright>=0.7\n', kind: 'config' },
+      { path: 'pytest.ini', content: '[pytest]\npythonpath = .\ntestpaths = tests\n', kind: 'config' },
     ];
   }
 
@@ -38,15 +49,25 @@ export function buildProjectFiles(
   };
   return [
     pageFile,
-    { path: `tests/${className}.spec.${extension}`, content: `${exampleTest}\n` },
-    { path: `playwright.config.${extension}`, content: config.join('\n') },
-    { path: 'package.json', content: `${JSON.stringify(manifest, null, 2)}\n` },
+    { path: `tests/${className}.spec.${extension}`, content: `${exampleTest}\n`, kind: 'test' },
+    ...componentFiles,
+    stateFile,
+    { path: `playwright.config.${extension}`, content: config.join('\n'), kind: 'config' },
+    { path: 'package.json', content: `${JSON.stringify(manifest, null, 2)}\n`, kind: 'config' },
   ];
 }
 
+// One line for each element, so that changes are easy to review
+function serializeState({ elements, ...page }: SavedPage): string {
+  const lines = elements.map((element) => `\n    ${JSON.stringify(element)}`);
+  return `${JSON.stringify(page, null, 2).slice(0, -2)},\n  "elements": [${lines.join(',')}${lines.length > 0 ? '\n  ' : ''}]\n}\n`;
+}
+
 /** Explains how to run the example test in a new project or in an existing one. */
-export function buildGuide(files: ProjectFile[], language: Language): string {
-  const [pageFile, testFile, ...configFiles] = files;
+export function buildGuide(files: ProjectFile[], language: Language, { storageState }: LoadSettings = {}): string {
+  const [pageFile, testFile, ...otherFiles] = files;
+  const configFiles = otherFiles.filter(({ kind }) => kind !== 'state');
+  const components = otherFiles.filter(({ kind }) => kind === 'component').map(({ path }) => path);
   const isPython = language === 'python';
   const setup = isPython
     ? ['python3 -m venv venv', 'source venv/bin/activate   # Windows: venv\\Scripts\\activate', 'pip install -r requirements.txt', 'playwright install chromium']
@@ -73,7 +94,7 @@ export function buildGuide(files: ProjectFile[], language: Language): string {
     'Or create the folder yourself: save the "Page Object" and "Test File" tabs under the first two',
     'names, and the other files with the content shown at the end of this guide.',
     '',
-    `Already have a Playwright project? Copy only ${pageFile.path} and ${testFile.path}`,
+    `Already have a Playwright project? Copy only ${[pageFile.path, ...components].join(', ')} and ${testFile.path}`,
     `into it${isPython ? ' (it needs the pytest-playwright package and "pythonpath = ." in pytest.ini)' : ''} and go to step 3.`,
     '',
     '## 2. Install',
@@ -88,11 +109,29 @@ export function buildGuide(files: ProjectFile[], language: Language): string {
     '',
     '## 3. Run the tests',
     '',
+    ...(storageState
+      ? [
+          `The tests start with the login that you saved in ${storageState}. Copy this file into the folder as well,`,
+          'and keep it out of version control: whoever has it is logged in as you.',
+          '',
+        ]
+      : []),
     '```bash',
     ...run,
     '```',
     '',
     'The page address is in the goto method of the class.',
+    '',
+    '## 4. When the page changes',
+    '',
+    'The files in .page-objects say what each class was generated from. Run these commands in the project:',
+    '',
+    '```',
+    'npx playwright-page-object-generator check     # do the locators still find their elements?',
+    'npx playwright-page-object-generator update    # generate the marked part of the classes again',
+    '```',
+    '',
+    `Your own methods are safe: put them below "endregion" in ${pageFile.path}.`,
     '',
     '## Other files',
     ...configFiles.flatMap(({ path, content }) => ['', `${path}:`, '```', content.trimEnd(), '```']),

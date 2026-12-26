@@ -1,134 +1,66 @@
 # Playwright Page Object Generator
 
-**Turn a web page into a ready-to-use Playwright Page Object and a test that runs.**
+Creates Playwright page objects from your real web pages, updates them when the pages change, and checks in CI that their locators still work. For TypeScript, JavaScript and Python, in a web app or on the command line. Everything runs on your computer.
 
-A tool for QA engineers and developers to automate the tedious work of creating Page Object classes for Playwright tests.
+- **Generate**: opens a page in Chromium, also behind a login, and writes a class with locators, form methods and an example test that runs.
+- **Update**: replaces only the generated part of a class. Your own methods and names stay.
+- **Check**: counts the matches of every locator on the real page and fails the build when one is broken.
 
-## 🎯 What Problem Does It Solve?
+## Install
 
-Writing Page Object classes for Playwright tests is repetitive and error-prone:
-- **Manual work:** Identifying elements and writing locators takes time on every page
-- **Inconsistency:** Different people write locators different ways
-- **Maintenance burden:** Locators spread across tests are hard to update when HTML changes
-- **Learning curve:** Junior QA engineers need to understand Playwright syntax
+You need Node.js 22.12 or newer.
 
-**This tool generates a first version of the class for you to review and adapt.**
-
-## ⚡ How It Works (3 Steps)
-
-1. **Enter the page address** or paste its HTML
-2. **Enter a class name** (e.g., `LoginPage`) and pick TypeScript, JavaScript or Python
-3. **Download the project**: the class, an example test for your page and the configuration
-
-Follow the Setup Guide tab to install and run it: the example test opens your page, checks elements and fills the first form.
-
-## ✨ Features
-
-### Page Loading
-- Opens the address in Chromium and reads the page after its scripts have run, so single-page applications work
-- Includes elements in iframes, and notes which ones are hidden at first (closed menus and dialogs)
-- Loads public pages; pages on your computer (localhost) after you allow it
-
-### Smart Locator Generation
-- Prefers `getByTestId()`, `getByLabel()` and `getByRole()`; falls back to placeholder, text, ID and name
-- Recognises `<label for>`, wrapping `<label>`, `aria-label` and `aria-labelledby`
-- Adds `exact` matching or the surrounding part of the page (dialog, `main`, an ancestor with an ID) when several elements match, and a position (`nth`) with a warning if nothing else helps
-- One locator with the row text as a parameter for controls that repeat in table rows or lists: `deleteInRowLocator('Anna')`
-- Ignores IDs that UI libraries number anew on every load
-- Names icon-only buttons and links by image `alt`, SVG `<title>` or `title`; without any of these, uses a scoped CSS selector with a warning
-- Handles elements without IDs gracefully
-- Escapes special characters properly
-
-### Generated Code
-- TypeScript, JavaScript (`@playwright/test`) or Python (`pytest-playwright`, sync API)
-- Valid names for any text: Cyrillic is transliterated, other scripts get a generic name
-- `goto()`, and `fillForm()` and `submitForm()` for the forms on the page
-- Common helper methods (click, fill, select, getText, isVisible, etc.)
-- Clean, readable code structure
-- Example test that runs against your page without changes; it never submits a form
-
-### Locator Check
-- **Check Locators** opens the HTML in Chromium and counts the elements that each locator matches: 1 is right, 0 or several is a problem
-- Runs without scripts and network access; your live website is not visited, so run your tests against the real page as well
-
-### User-Friendly UI
-- Leave out or rename elements before you take the code
-- Built-in help explaining what everything does
-- Real-time error messages
-- Loading indicator during generation
-- Copy-to-clipboard and download buttons, for single files or a complete project (.zip)
-- Validation for class names and reserved keywords
-
-### Robust & Safe
-- Requests time out instead of hanging
-- Validates class names against reserved keywords
-- Detailed warnings for large files
-
-## 🚀 Getting Started
-
-### Prerequisites
-- **Node.js** 22.12 or newer
-- **npm** (comes with Node.js)
-
-### Installation & Setup
+The package is not on npm yet, so build it from a clone:
 
 ```bash
-# Clone the project
-git clone <repo-url>
+git clone https://github.com/HenadziPaliukhovich/playwright-page-object-generator.git
 cd playwright-page-object-generator
-
-# Install dependencies
 npm install
-
-# Install Chromium, which loads the pages (once; on Linux add --with-deps if it does not start)
-npx playwright install chromium
-
-# Start the app
-npm start
+npm pack          # creates playwright-page-object-generator-1.0.0.tgz
 ```
 
-Open **http://localhost:3001** in your browser. If the port is taken: `PORT=3002 npm start`.
-
-### Basic Workflow
-
-1. Enter the address of the page and click **Fetch**. For an application on your own computer, first tick **Allow pages on this computer (localhost)**.
-2. Enter a class name and click **Generate**.
-3. In the **Elements** tab, leave out or rename elements if you like.
-4. Click **Download project (.zip)**, unpack it and run the commands of the **Setup Guide** tab. For TypeScript and JavaScript:
+Then install it in your Playwright project, together with the browser that opens the pages:
 
 ```bash
-cd playwright-tests
-npm install
-npx playwright install chromium
-npx playwright test
+cd my-tests
+npm install --save-dev /path/to/playwright-page-object-generator-1.0.0.tgz
+npx playwright install chromium     # on Linux, add --with-deps if it does not start
+npx playwright-page-object-generator
 ```
 
-If the page needs a login or is in an internal network, open it in your browser, copy its HTML in DevTools (Elements tab, right-click `<html>`, Copy outerHTML) and paste it. The example test then needs a login step from you.
+The last command opens the web app at http://localhost:3001. To try it without installing, run `npm start` in the clone.
 
-Not included: controls in shadow DOM (web components), and dialogs that the page creates only when they open. For such a dialog, copy the HTML while it is open.
+## Web app
 
-### Example
+1. Enter the address of the page and a class name, and click **Generate**. For an application on your own computer, tick **Allow pages on this computer**.
+2. In the **Elements** tab, rename elements or leave out what you do not need. Parts such as a header can get a class of their own.
+3. Click **Save to project**, or **Download project (.zip)** if you do not have a Playwright project yet. The **Setup Guide** tab has the commands to run it.
 
-A page with this form at `http://localhost:3000/login`:
+Started in the folder of a Playwright project, the app also has a **Project** view. It lists your page objects, checks them on their pages, and shows what an update would change before you save it.
+
+You can also paste HTML instead of an address: right-click `<html>` in DevTools and choose Copy outerHTML.
+
+## What you get
+
+A page with this form
 
 ```html
 <form>
   <label for="email">Email</label>
-  <input id="email" type="email" placeholder="user@example.com" />
+  <input id="email" type="email" />
   <label for="password">Password</label>
   <input id="password" type="password" />
   <button type="submit">Sign In</button>
 </form>
 ```
 
-gives this class:
+gives this class, plus a small getter for each locator and helpers such as `click` and `isVisible`:
 
 ```typescript
-import { Page } from '@playwright/test';
-
 export class LoginPage {
-  constructor(private page: Page) {}
+  constructor(protected readonly page: Page) {}
 
+  // #region Generated: updates replace this part. Put your own code below "endregion".
   emailLocator = () => this.page.getByLabel('Email');
   passwordLocator = () => this.page.getByLabel('Password');
   signInLocator = () => this.page.getByRole('button', { name: 'Sign In' });
@@ -137,204 +69,173 @@ export class LoginPage {
     await this.page.goto(url);
   }
 
-  async fillForm(data: {
-    email?: string;
-    password?: string;
-  }) {
-    if (data.email !== undefined) await this.emailLocator().fill(data.email);
-    if (data.password !== undefined) await this.passwordLocator().fill(data.password);
-  }
+  async fillForm(data: { email?: string; password?: string }) { /* … */ }
 
   async submitForm() {
     await this.signInLocator().click();
   }
+  // #endregion
 
-  async click(locatorFn: () => any) {
-    await locatorFn().click();
-  }
-  // ... more methods
+  // Your own methods go here
 }
 ```
 
-Extend the example test with what your page should do:
+- Locators use test ids, labels and roles first, and are made to match exactly one element.
+- A button that repeats in table rows, lists or cards becomes one locator: `deleteInRowLocator('Anna')`.
+- Elements that only CSS or their position tells apart get a warning, because such locators break easily.
+- Elements in iframes and open shadow roots are included. Ids that UI libraries number anew on every load are not used.
 
-```typescript
-import { test, expect } from '@playwright/test';
-import { LoginPage } from '../pages/LoginPage';
-
-test('successful login', async ({ page }) => {
-  const loginPage = new LoginPage(page);
-
-  await loginPage.goto();
-  await loginPage.fillForm({ email: 'user@example.com', password: 'password123' });
-  await loginPage.submitForm();
-
-  await expect(page).toHaveURL(/dashboard/);
-});
-```
-
-### Command Line
+## Command line
 
 ```bash
-# From a page: adds pages/LoginPage.ts and tests/LoginPage.spec.ts to the project in my-tests,
-# and creates the project if it does not exist
-npm run generate -- https://example.com/login --name LoginPage --project my-tests
+# One page: adds pages/LoginPage.ts and tests/LoginPage.spec.ts, and the configuration if it is missing
+npx playwright-page-object-generator generate https://example.com/login --name LoginPage --project .
 
-# From an application on this computer
-npm run generate -- http://localhost:3000/login --allow-local --name LoginPage --project my-tests
+# A dialog that opens after a click
+npx playwright-page-object-generator generate https://example.com/orders --name NewOrderDialog --project . \
+  --click "text=New order" --within "[role=dialog]"
 
-# From a file: creates only pages/login_page.py
-npm run generate -- page.html --name LoginPage --lang python --out pages
+# Pages changed: show the differences, then update
+npx playwright-page-object-generator update --dry-run
+npx playwright-page-object-generator update
 
-# From stdin: creates LoginPage.ts in the current directory
-cat page.html | npm run generate -- --name LoginPage
+# Do all locators still work?
+npx playwright-page-object-generator check
 ```
 
-| Option | Meaning |
+`page-objects` is a shorter name for the same command. Every command explains its options with `--help`:
+
+| Command | What it does |
 | --- | --- |
-| `--name` | Class name (required) |
-| `--lang` | `typescript` (default), `javascript` or `python` |
-| `--project` | Directory of a Playwright project for the class and the example test. Missing configuration files are created, existing ones are kept |
-| `--out` | Instead of `--project`: directory for the class only, created if missing (default: current directory) |
-| `--page-url` | Address for the example test if the HTML comes from a file or stdin |
-| `--allow-local` | Allow loading pages from this computer (localhost) |
-| `--force` | Overwrite an existing class and example test; without it the command fails |
+| `ui` | Web app (default) |
+| `init` | Creates `page-objects.config.json` |
+| `login` | Saves a login for the other commands |
+| `generate` | One class from an address, an HTML file or stdin |
+| `update` | Generates the classes of the project again |
+| `check` | Checks the locators on the real pages |
 
-## 💡 Why This Matters for QA
+### Your own code is safe
 
-### For Manual QA Learning Automation
-- **Quick start:** Paste, click, generate
-- **Understand test structure:** See how Page Objects work
-- **Automate faster:** Don't waste time writing boilerplate code
-- **Focus on logic:** Write what to test, not how to find elements
+`update` replaces what is between `#region Generated` and `#endregion`. It recognises elements that changed their text or position, so they keep their names. It stops with a message, and writes nothing to that class, if you edited the generated part or if most elements are gone, for example because the page shows an error.
 
-## 📋 Supported Elements
+What the generator knows about each class is in `.page-objects/`. Commit this folder.
 
-The generator handles all common interactive elements:
-- **Buttons** and links
-- **All visible input types** (text, email, tel, submit, etc.)
-- **Textareas**
-- **Selects (dropdowns)**
-- **Checkboxes and radio buttons**
-- **Elements with a control role**: `button`, `link`, `tab`, `menuitem`, `switch`, `checkbox`, `radio`, `combobox`, `textbox`, `searchbox`
+### Several pages
 
-Icon-only buttons and links without any name, `data-testid` or `id` get a CSS locator and a warning.
+`init` creates `page-objects.config.json`. `update` then generates every page in it:
 
-## ⚙️ Technical Details
+```json
+{
+  "language": "typescript",
+  "testIdAttribute": "data-test",
+  "storageState": ".auth/example.com.json",
+  "components": { "HeaderComponent": "header" },
+  "pages": [
+    { "name": "LoginPage", "url": "https://example.com/login", "storageState": null },
+    { "name": "OrdersPage", "url": "https://example.com/orders", "waitFor": "#orders tr" },
+    { "name": "OrdersPhonePage", "url": "https://example.com/orders", "device": "iPhone 15" }
+  ]
+}
+```
 
-### Stack
-- **Frontend:** React 18 + TypeScript + Vite (fast dev server)
-- **Backend:** Express.js + Node.js (simple, lightweight)
-- **Parsing:** parse5
-- **Page loading and locator check:** Playwright with Chromium
-- **Locators:** Playwright best practices built-in
+These settings can stand at the top for all pages, or at one page. `null` switches off a setting from the top.
 
-### Privacy & Security
-- ✅ **All processing is local** — pasted HTML is not sent anywhere
-- ✅ **Runs on your machine** — the backend listens on 127.0.0.1 only
-- ✅ **"Fetch" loads public pages only** — every request, redirect and frame of the page is checked, and addresses of internal networks are refused. Pages on this computer (localhost) load only if you allow it
-- ✅ **Pages run in a separate browser** — a new Chromium profile without your cookies and logins, closed after loading
-- ✅ **Pasted HTML is parsed safely** — its scripts are never executed, and the locator check blocks all network requests
+| Setting | Meaning |
+| --- | --- |
+| `allowLocal`, `allowInternal` | Open pages on this computer, or in the internal network |
+| `ignoreHTTPSErrors` | Accept untrusted certificates, such as self-signed ones |
+| `storageState` | File with a saved login |
+| `device`, `viewport` | For example `"Pixel 7"` or `"1440x900"` |
+| `waitFor` | Selector of an element that appears late |
+| `click` | List of selectors to click before the page is read |
+| `testIdAttribute` | Default: `data-testid` |
+| `prefer` | Order of locators, for example `["role", "label"]`. Kinds: `testId`, `label`, `role`, `placeholder`, `text`, `css` |
+| `naming` | `"typed"` adds the kind of element: `signInButton` |
+| `within` | Only elements in this part of the page |
+| `components` | Shared parts with a class of their own, by selector |
 
-## 📖 Help & Documentation
-
-**Built-in help available in the app:**
-- Click **"Show Help"** button to see detailed explanations
-- Learn what Page Objects are
-- See step-by-step instructions
-- Review common issues and solutions
-- See code examples
-
-## 🛠️ Development
+### Pages behind a login
 
 ```bash
-# Type checking
+npx playwright-page-object-generator login https://example.com/login
+```
+
+Log in in the window that opens, then press Enter in the terminal. In the web app, use **Log in…** instead. Cookies and local storage are saved in `.auth/`, readable only by you and ignored by Git. Your password is not saved. Anyone who has this file is logged in as you, so do not share it.
+
+If the site uses HTTP basic authentication, set `PAGE_OBJECTS_HTTP_USER` and `PAGE_OBJECTS_HTTP_PASSWORD`.
+
+### In CI
+
+```yaml
+- run: npm ci
+- run: npx playwright install --with-deps chromium
+- run: npx playwright-page-object-generator check
+```
+
+The exit code is 0 if all locators work, 1 if some are broken and 2 if a page could not be checked. `--json` writes the details. `check pages/CartPage.ts --url https://example.com/cart` also checks a class that you wrote by hand. A locator that is only there sometimes can be skipped with the comment `page-objects-ignore`.
+
+## Docker
+
+```bash
+docker build -t page-objects .
+
+# Web app for the project in the current folder
+docker run --rm --init -p 127.0.0.1:3001:3001 -v "$PWD:/work" page-objects
+
+# One command
+docker run --rm --init -v "$PWD:/work" page-objects check --project /work
+```
+
+The container runs as user 1001, which must be able to write to the folder. If your user has another id, add `--user "$(id -u):$(id -g)" -e HOME=/tmp`. The login window needs a screen, so run `login` outside of the container.
+
+## Environment variables
+
+| Variable | Meaning |
+| --- | --- |
+| `PORT` | Port of the web app (default: 3001) |
+| `HOST` | Address to listen on (default: 127.0.0.1) |
+| `PAGE_OBJECTS_BROWSER` | Another browser: `chrome`, `msedge` or a path |
+| `PAGE_OBJECTS_PROXY` | HTTP proxy of your company, for example `http://proxy:8080` |
+| `PAGE_OBJECTS_HTTP_USER`, `PAGE_OBJECTS_HTTP_PASSWORD` | HTTP basic authentication |
+
+## Privacy and safety
+
+- Nothing is sent anywhere, apart from the requests of the pages that you open.
+- The app answers only on this computer, and only under `localhost`.
+- Public addresses are allowed by default. Pages on this computer and in the internal network need your permission, which also holds for redirects and frames.
+- Each page opens in a fresh browser profile without your own cookies. The example test never submits a form.
+
+## Limits
+
+- Closed shadow roots cannot be read.
+- Logins that a site keeps only in `sessionStorage` cannot be saved. Paste the HTML instead.
+- `check` takes about 8 seconds for a page with 1000 controls and over a minute for one with 5000. Leave out elements that you do not need, or use `within`.
+- `check` only sees the page after it has opened, plus your `click` steps. It reports elements that need more steps as missing. Skip those with `page-objects-ignore`.
+
+## Development
+
+```bash
+npm install
+npx playwright install chromium
+npm run dev            # http://localhost:5173, reloads on changes
 npm run type-check
-
-# Run tests (needs python3 and Chromium, see Installation)
-npm test
-
-# Build for production
-npm run build
-
-# End-to-end test: uses the app in a browser, then installs and runs the generated
-# projects in all languages (needs network access, python3 and Chromium; takes a few minutes)
-npm run test:e2e
-
-# Start dev server with reload at http://localhost:5173
-npm run dev
+npm test               # needs python3
+npm run test:package   # packs the package and installs it in an empty folder
+npm run test:e2e       # uses the app and runs generated projects; needs network and python3, takes minutes
 ```
 
-## 📁 Project Structure
+| Folder | Content |
+| --- | --- |
+| `src/backend/generator.ts`, `code.ts`, `dom.ts` | From HTML to locators and a class |
+| `src/backend/maintain.ts`, `project-store.ts`, `source-code.ts` | Update, check and the files of a project |
+| `src/backend/render-page.ts`, `filtering-proxy.ts`, `login.ts` | Opening pages |
+| `src/backend/app.ts`, `src/cli.ts` | Web and command line interface |
+| `src/frontend/` | Web app (React) |
+| `src/shared/` | Types and checks for both |
+| `e2e/` | End-to-end tests and their pages |
 
-```
-src/
-├── frontend/
-│   ├── App.tsx                    (Main component)
-│   ├── App.css
-│   ├── index.css
-│   ├── components/
-│   │   ├── Generator.tsx          (Main UI)
-│   │   ├── ElementList.tsx        (Choosing and renaming elements)
-│   │   └── Help.tsx               (Help panel)
-│   ├── styles/
-│   │   ├── Generator.css
-│   │   └── Help.css
-│   └── main.tsx
-├── backend/
-│   ├── server.ts                  (Starts the backend)
-│   ├── app.ts                     (Express app)
-│   ├── check-locators.ts          (Locator check in Chromium)
-│   ├── render-page.ts             (Page loading in Chromium)
-│   ├── filtering-proxy.ts         (Refuses internal addresses)
-│   ├── fetch-html.ts              (Address checks, loading without Chromium)
-│   ├── generator.ts               (Core logic: elements, locators, class)
-│   ├── forms.ts                   (Form methods)
-│   ├── example-test.ts            (Example test)
-│   └── project.ts                 (Project files and setup guide)
-├── shared/
-│   ├── types.ts                   (Shared TypeScript types)
-│   └── validation.ts              (Class name and language checks)
-└── cli.ts                         (Command line)
-e2e/                               (End-to-end test and its sample pages)
-```
+To release: change the version in `package.json`, describe it in [CHANGELOG.md](CHANGELOG.md), add the repository secret `NPM_TOKEN`, and start **Publish to npm** on the Actions tab. It is a dry run unless you untick that. When you change the Playwright version, change it in the `Dockerfile` too.
 
-## 🎓 Learning Resources
+## License
 
-### If you're new to Playwright:
-- [Playwright Official Docs](https://playwright.dev)
-- [Page Object Model Pattern](https://playwright.dev/docs/test-pom)
-- [Locators](https://playwright.dev/docs/locators)
-
-### If you're new to the Generator:
-- See the **Help** button in the app
-- Review generated example tests
-
-## ❓ FAQ
-
-**Q: Do I need to know TypeScript?**
-A: Not to generate a class. Basic knowledge helps to review the code and write tests with it.
-
-**Q: What if my HTML doesn't have IDs?**
-A: The tool uses labels, button text, placeholders and names instead.
-
-**Q: Can I use this for mobile apps?**
-A: Currently designed for web HTML. For mobile, you'd need to adapt the HTML first.
-
-**Q: Is the generated code production-ready?**
-A: Treat it as a starting point. The example test shows that the locators find their elements; add checks for what your page should do.
-
-**Q: What if I have errors in generated code?**
-A: If a locator doesn't find its element, the page has probably changed or shows other elements than before, e.g. after a login. Edit the locator and re-run your test.
-
-## 🤝 Contributing
-
-Found a bug or have a feature idea? Open an issue or a pull request. Please run `npm run type-check` and `npm test` first.
-
-## 📄 License
-
-MIT
-
----
-
-**New here? Start with the Help button in the app.**
+[MIT](LICENSE)

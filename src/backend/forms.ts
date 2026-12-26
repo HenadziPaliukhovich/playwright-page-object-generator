@@ -1,5 +1,7 @@
 import type { Language, Locator } from '../shared/types.js';
-import { camelCase, getAttr, memberNames, pythonCase, snakeCase, type ElementInfo, type Locators } from './generator.js';
+import { camelCase, memberNames, pythonCase, snakeCase } from './code.js';
+import { getAttr } from './dom.js';
+import type { ElementInfo, Locators } from './generator.js';
 
 export interface FormField {
   // Name of the class member without "Locator", also used as the key of the value
@@ -21,7 +23,7 @@ const CANCEL_TEXT = /^(cancel|close|back|no|отмена|отменить|зак
 type Entry = [name: string, locator: Locator & { element: ElementInfo }];
 
 /** Groups the fields by the form that they belong to. Fields outside of any form count as one if there are several. */
-export function findForms(locators: Locators, language: Language): Form[] {
+export function findForms(locators: Locators, language: Language, members: string[] = []): Form[] {
   const groups = new Map<unknown, { element?: ElementInfo['node']; entries: Entry[] }>();
   Object.entries(locators).forEach((entry) => {
     const { element, row } = entry[1];
@@ -49,9 +51,10 @@ export function findForms(locators: Locators, language: Language): Form[] {
     return [{ element, fields, submitButton }];
   });
 
-  const usedNames = new Set(
-    Object.keys(locators).flatMap((name) => memberNames(name.replace(/Locator$/, ''), language))
-  );
+  const usedNames = new Set([
+    ...members.map((name) => (language === 'python' ? snakeCase(name) : name)),
+    ...Object.keys(locators).flatMap((name) => memberNames(name.replace(/Locator$/, ''), language)),
+  ]);
   const uniqueName = (name: string) => {
     let unique = name;
     for (let i = 2; usedNames.has(language === 'python' ? snakeCase(unique) : unique); i++) unique = name + i;

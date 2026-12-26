@@ -113,7 +113,7 @@ describe('checkLocators', () => {
       env: { ...process.env, PLAYWRIGHT_BROWSERS_PATH: '/nonexistent' },
     });
 
-    expect(output).toContain('BrowserUnavailableError Chromium is not installed. Run "npx playwright install chromium"');
+    expect(output).toMatch(/BrowserUnavailableError Chromium is not installed. Run "npx playwright@[\d.]+ install chromium"/);
   });
 });
 

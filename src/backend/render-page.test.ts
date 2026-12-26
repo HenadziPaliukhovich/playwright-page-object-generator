@@ -98,8 +98,10 @@ describe('renderPage', () => {
     ]);
   });
 
-  it('warns about controls in shadow DOM', async () => {
-    expect((await render('/shadow')).warnings.join()).toContain('shadow DOM');
+  it('includes controls in open shadow roots', async () => {
+    const { result } = await render('/shadow');
+
+    expect(result.locators.map(({ code }) => code)).toEqual([`getByRole('button', { name: 'In' })`]);
   });
 
   it('blocks internal addresses for every request, redirect, frame and socket', async () => {
@@ -146,5 +148,32 @@ describe('startFilteringProxy', () => {
   it('opens tunnels only to allowed addresses', async () => {
     expect(await connect(base.replace('http://', ''))).toBe('HTTP/1.1 200 Connection Established');
     expect(await connect(internalBase)).toBe('');
+  });
+
+  it('goes through the proxy of a company, except to this computer and to refused names', async () => {
+    const seen: string[] = [];
+    const company = http.createServer((req, res) => {
+      seen.push(`${req.method} ${req.url} ${req.headers['proxy-authorization']}`);
+      res.end('<button>Through the proxy</button>');
+    });
+    company.on('connect', (req, socket) => {
+      seen.push(`CONNECT ${req.url}`);
+      socket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+    });
+    await new Promise<void>((resolve) => company.listen(0, '127.0.0.1', resolve));
+    process.env.PAGE_OBJECTS_PROXY = `http://me:pass@127.0.0.1:${(company.address() as AddressInfo).port}`;
+    try {
+      expect((await renderPage('http://shop.invalid/a?b=1', allowTestServer)).html).toContain('Through the proxy');
+      await expect(renderPage('https://shop.invalid/', allowTestServer)).rejects.toThrow('The proxy refused the connection: HTTP 502');
+      expect(seen).toContain(`GET http://shop.invalid/a?b=1 Basic ${Buffer.from('me:pass').toString('base64')}`);
+      expect(seen).toContain('CONNECT shop.invalid:443');
+      seen.length = 0;
+      await render('/spa');
+      await expect(renderPage(`http://${internalBase}/`, allowTestServer)).rejects.toThrow('not allowed');
+      expect(seen).toEqual([]);
+    } finally {
+      delete process.env.PAGE_OBJECTS_PROXY;
+      company.close();
+    }
   });
 });
