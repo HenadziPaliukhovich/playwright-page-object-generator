@@ -76,11 +76,17 @@ export async function readSavedPage(dir: string, name: string): Promise<SavedPag
     throw new InvalidInputError(`${file} cannot be read. Restore it from version control, or delete it and generate the class again.`);
   }
   if (saved?.version > 1) throw new InvalidInputError(`${file} was written by a newer version of this program. Please update it.`);
-  const reason = saved?.version === 1 && saved.name === name && Array.isArray(saved.elements)
-    ? validateClassName(name) ?? validateLanguage(saved.language) ?? validateSettings(saved.settings)
-    : 'it is incomplete';
+  const reason = saved?.name === name ? validateSavedPage(saved) : 'it is incomplete';
   if (reason) throw new InvalidInputError(`${file} cannot be used: ${reason}`);
   return saved;
+}
+
+/** Returns the reason why the description of a class cannot be used, or null if it is fine. */
+export function validateSavedPage(saved: SavedPage): string | null {
+  const isComplete = saved?.version === 1 && Array.isArray(saved.elements)
+    && saved.elements.every((el) => /^[A-Za-z_]\w*$/.test(el?.name) && typeof el.locator?.value === 'string' && typeof el.locator.method === 'string');
+  if (!isComplete) return 'it is incomplete';
+  return validateClassName(saved.name) ?? validateLanguage(saved.language) ?? validateSettings(saved.settings);
 }
 
 /** Path of a class in the project. */

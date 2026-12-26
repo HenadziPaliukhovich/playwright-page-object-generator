@@ -1,14 +1,14 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { type NextFunction, type Request, type Response } from 'express';
-import type { GeneratorResult, Language, PageSettings } from '../shared/types.js';
+import type { GeneratorResult, Language, PageSettings, SavedPage } from '../shared/types.js';
 import { validateClassName, validateLanguage, validatePageUrl, validateSettings } from '../shared/validation.js';
 import { BrowserUnavailableError } from './browser.js';
 import { checkLocators } from './check-locators.js';
 import { generatePageObject, InvalidInputError } from './generator.js';
 import { loginName, startLogin, type Login } from './login.js';
 import { checkPages, generateForProject, generateFromPage, listTargets, partsOf } from './maintain.js';
-import { describeProject, findConflict, pageFile, readSavedPage, readSource, saveLogin, saveToProject } from './project-store.js';
+import { describeProject, findConflict, pageFile, readSavedPage, readSource, saveLogin, saveToProject, validateSavedPage } from './project-store.js';
 import { loadPage, markPartsInHtml } from './render-page.js';
 
 // The same place relative to the sources and to the compiled files
@@ -29,6 +29,8 @@ interface GenerateRequest {
   settings: PageSettings;
   // Continue from the version of the class that is in the project
   fromProject?: boolean;
+  // Or from a version that the user has not saved yet
+  previous?: SavedPage;
 }
 
 /** The web app and its API. With a folder, it also saves, checks and updates the page objects there. */
@@ -80,11 +82,11 @@ export function createApp(projectDir?: string) {
 
   async function generate(body: Record<string, unknown>) {
     const request = readGenerateRequest(body);
-    const { className, language, pageUrl, names, exclude, settings } = request;
+    const { className, language, pageUrl, names, exclude, settings, previous } = request;
     const html = await markPartsInHtml(request.html, partsOf(settings));
     const result = request.fromProject
       ? await generateForProject(getProject(), html, { name: className, language, url: pageUrl, settings }, { names, exclude })
-      : generatePageObject(html, className, language, { pageUrl, names, exclude, settings });
+      : generatePageObject(html, className, language, { pageUrl, names, exclude, settings, previous });
     return { request, html, result };
   }
 
@@ -193,7 +195,7 @@ function checkSettings(settings: unknown): PageSettings {
 }
 
 function readGenerateRequest(
-  { html, className, language = 'typescript', pageUrl, names, exclude, settings = {}, fromProject }: Record<string, unknown>
+  { html, className, language = 'typescript', pageUrl, names, exclude, settings = {}, fromProject, previous }: Record<string, unknown>
 ): GenerateRequest {
   const fail = (reason: string): never => {
     throw new InvalidInputError(reason);
@@ -207,8 +209,9 @@ function readGenerateRequest(
   }
   const invalid = validateClassName(className) ?? validateLanguage(language) ?? (pageUrl ? validatePageUrl(pageUrl) : null);
   if (invalid) fail(invalid);
+  if (previous !== undefined && validateSavedPage(previous as SavedPage)) fail('previous must describe an earlier version');
   return {
-    html, className, language, names, exclude,
+    html, className, language, names, exclude, previous,
     pageUrl: pageUrl || undefined,
     settings: checkSettings(settings),
     fromProject: fromProject === true,

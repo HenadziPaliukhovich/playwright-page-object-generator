@@ -37,6 +37,8 @@ export interface ElementInfo {
   roleHidden: boolean;
   // Displayed, but the user cannot click on it, e.g. because something else is on top
   covered: boolean;
+  // In a part with its own class
+  leftOut: boolean;
 }
 
 interface Label {
@@ -119,8 +121,9 @@ export function generatePageObject(
 
     const page = readPage(trimmedHtml, settings);
     const { elements, components } = page;
+    const elementCount = elements.filter(({ leftOut }) => !leftOut).length;
 
-    if (elements.length === 0) {
+    if (elementCount === 0) {
       warnings.push('No interactive elements found in HTML. Add buttons, inputs, or links.');
     }
     if (page.otherTestId) {
@@ -168,7 +171,7 @@ export function generatePageObject(
       exampleTest,
       projectStructure: component ? '' : buildGuide(files, language, settings),
       files,
-      elementCount: elements.length,
+      elementCount,
       locatorsGenerated: included.length,
       locators: included.map(({ base, locator, element }) => ({
         name: memberName(base),
@@ -277,17 +280,19 @@ function findSharedParts(nodes: Element[], elements: ElementInfo[]): GeneratorRe
 interface ExtractOptions {
   // Part of the page to look for elements in
   root?: Element;
-  // Parts that have their own class. Their elements still count as matches of a locator.
+  // Parts that have their own class. Their elements still count as matches of a locator and keep their ids.
   leaveOut?: Element[];
   frames?: string[];
   frameHidden?: boolean;
+  isLeftOut?: boolean;
 }
 
 function extractInteractiveElements(
-  nodes: Element[], style: StyleSettings, { root, leaveOut = [], frames = [], frameHidden = false }: ExtractOptions
+  nodes: Element[], style: StyleSettings, 
+  { root, leaveOut = [], frames = [], frameHidden = false, isLeftOut = false }: ExtractOptions
 ): ElementInfo[] {
   const labels = findLabels(nodes);
-  const elements: (ElementInfo | { frame: Element; hidden: boolean })[] = [];
+  const elements: (ElementInfo | { frame: Element; hidden: boolean; isLeftOut: boolean })[] = [];
   const index: LocatorIndex = new Map();
   const hidden = new Set<Node>();
   const roleHidden = new Set<Node>();
@@ -316,15 +321,14 @@ function extractInteractiveElements(
       hidden: frameHidden || hidden.has(node) || (isBehindDialog && roleHidden.has(node)),
       roleHidden: roleHidden.has(node),
       covered: getAttr(node, STATE_ATTRIBUTE) === 'covered',
+      leftOut: isLeftOut || leaveOut.some((part) => part === node || contains(part, node)),
     };
-    if (!leaveOut.some((part) => part === node || contains(part, node))) {
-      if (isInteractive(node)) {
-        // Libraries hide the native controls behind their own from the user in this way
-        const isForUser = !info.roleHidden || (info.hidden && getAttr(node, 'aria-hidden') !== 'true') || getAttr(node, 'tabindex') !== '-1';
-        if (isForUser) elements.push(info);
-      } else if (node.tagName === 'iframe' && getAttr(node, 'srcdoc') && frames.length < MAX_FRAME_DEPTH) {
-        elements.push({ frame: node, hidden: info.hidden });
-      }
+    if (isInteractive(node)) {
+      // Libraries hide the native controls behind their own from the user in this way
+      const isForUser = !info.roleHidden || (info.hidden && getAttr(node, 'aria-hidden') !== 'true') || getAttr(node, 'tabindex') !== '-1';
+      if (isForUser) elements.push(info);
+    } else if (node.tagName === 'iframe' && getAttr(node, 'srcdoc') && frames.length < MAX_FRAME_DEPTH) {
+      elements.push({ frame: node, hidden: info.hidden, isLeftOut: info.leftOut });
     }
 
     // Other elements are indexed as well, because locators can match them too
@@ -347,6 +351,7 @@ function extractInteractiveElements(
     return extractInteractiveElements(content, style, {
       frames: [...frames, frameSelector(item.frame, nodes, index, root, style.testIdAttribute)],
       frameHidden: item.hidden,
+      isLeftOut: item.isLeftOut,
     });
   });
 }
@@ -554,7 +559,7 @@ function generateLocators(
 
   elements.forEach((el, idx) => {
     // One locator with the row as a parameter stands for this element in all rows
-    if (inRows.has(el)) return;
+    if (inRows.has(el) || el.leftOut) return;
 
     const { locator: first, matches } = generateLocator(el);
     let locator = first;
