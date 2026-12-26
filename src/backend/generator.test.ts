@@ -177,6 +177,36 @@ describe('element names', () => {
     expect(Object.keys(locators)).toEqual(['itemLocator', 'item1Locator', 'item2Locator']);
   });
 
+  it('keeps names that end with "locator" the same in the class, the form methods and the list of elements', () => {
+    const html = '<form><input id="city" type="text"><input id="store-locator" type="text"><button id="submit-locator">Go</button></form>';
+    const result = generatePageObject(html, 'FindPage');
+    expect(result.elements.map(({ name }) => name)).toEqual(['city', 'storeLocator', 'submitLocator']);
+    expect(typeCheck('FindPage', result.code, result.exampleTest)).toEqual([]);
+    // The web app sends all names back when it saves a class
+    const names = Object.fromEntries(result.elements.map(({ id, name }) => [id, name]));
+    expect(generatePageObject(html, 'FindPage', 'typescript', { names }).code).toBe(result.code);
+
+    const other = html.replace('city', 'store');
+    const python = generatePageObject(other, 'FindPage', 'python');
+    expect(python.elements.map(({ name }) => name)).toEqual(['store', 'store_locator', 'submit_locator']);
+    expect(python.code).toContain('def fill_form(self, *, store=None, store_locator=None):');
+    expect(python.code).toContain('self.store_locator.fill(store_locator)');
+    expect(python.code).toContain('self.submit_locator.click()');
+    expect(python.exampleTest).toContain('store_locator="test value"');
+    const pythonNames = Object.fromEntries(python.elements.map(({ id, name }) => [id, name]));
+    expect(generatePageObject(other, 'FindPage', 'python', { names: pythonNames }).code).toBe(python.code);
+  });
+
+  it('gives a component another member if its short name is reserved', () => {
+    const html = '<header><a href="/a">A</a></header><button>Go</button>';
+    const code = (name: string, language: Language) =>
+      generatePageObject(html, 'HomePage', language, { settings: { components: { [name]: 'header' } } }).code;
+
+    expect(code('PageComponent', 'typescript')).toContain('get pageComponent() {');
+    expect(code('ImportComponent', 'python')).toContain('def import_component(self):');
+    expect(code('ImportComponent', 'typescript')).toContain('get import() {');
+  });
+
   it('avoids Python module names that cannot be imported', () => {
     const { python, typescript } = generateAndCheck('<button>Go</button>', 'Import');
 
@@ -353,6 +383,16 @@ describe('repeated and hidden elements', () => {
     ]);
   });
 
+  it('does not use or save links with values that belong to one session', () => {
+    const { code, files } = generatePageObject(`
+      <a href="/logout?lang=en&csrf_token=s3cret">Log out</a><a href="/export?access_token=s3cret"><svg></svg></a><a href="/items?author=5">Item</a>
+      <iframe src="/card?session=s3cret" srcdoc="<button>Pay</button>"></iframe><iframe src="/map?zoom=1" srcdoc="<button>Zoom</button>"></iframe>`, 'SamplePage');
+
+    expect(JSON.stringify(files)).not.toContain('s3cret');
+    expect(JSON.stringify(files)).toContain('/items?author=5');
+    expect(code).toContain(`frameLocator('iframe[src="/map?zoom=1"]')`);
+  });
+
   it('finds elements in frames', () => {
     const html = `<input name="a"><iframe title="Card" srcdoc="<input name='a'><iframe id='deep' srcdoc='<button>Pay</button>'></iframe>"></iframe>`;
 
@@ -443,6 +483,11 @@ describe('settings', () => {
   const generate = (html: string, settings: PageSettings, language: Language = 'typescript') =>
     generatePageObject(html, 'SamplePage', language, { settings });
   const codes = (html: string, settings: PageSettings = {}) => generate(html, settings).locators.map(({ code }) => code);
+
+  it('finds the test id attribute in any case, as the browser does', () => {
+    const { code } = generatePageObject('<button data-testId="go">Go</button>', 'SamplePage', 'typescript', { settings: { testIdAttribute: 'data-testId' } });
+    expect(code).toContain(`getByTestId('go')`);
+  });
 
   it('uses another test id attribute, also in the tests', () => {
     const html = '<button data-qa="go">Go</button><section data-qa="box"><button>Edit</button></section><button>Edit</button>';

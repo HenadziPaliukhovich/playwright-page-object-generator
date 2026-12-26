@@ -115,6 +115,8 @@ export interface GeneratorOptions {
   settings?: PageSettings;
   // Earlier version of the class: its elements keep their names and choices
   previous?: SavedPage;
+  // Earlier versions of its components, by name
+  previousComponents?: Record<string, SavedPage | undefined>;
   // Names of members that the user added to the class
   reserved?: string[];
   component?: boolean;
@@ -135,6 +137,8 @@ export interface ProjectFile {
 
 export interface LoadedPage {
   html: string;
+  // The browser ended up on another page, for example the login
+  isRedirected?: boolean;
   warnings: string[];
 }
 

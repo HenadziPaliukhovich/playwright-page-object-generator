@@ -147,7 +147,7 @@ function scriptWriter(page: string): Writer {
       `await expect(${page}.${name}(${rowText === undefined ? '' : literal(rowText)})).${matcher}(${value === undefined ? '' : literal(value)});`,
     fillForm: (method, values) => [
       `await ${page}.${method}({`,
-      ...values.map(([name, value]) => `  ${name.replace(/Locator$/, '')}: ${literal(value)},`),
+      ...values.map(([name, value]) => `  ${name}: ${literal(value)},`),
       `});`,
     ],
     comment: (text) => `// ${text}`,
@@ -162,7 +162,7 @@ const pythonWriter: Writer = {
     + `.${matcher.split('.').map(snakeCase).join('_')}(${value === undefined ? '' : pythonLiteral(value)})`,
   fillForm: (method, values) => [
     `page_obj.${snakeCase(method)}(`,
-    ...values.map(([name, value]) => `    ${pythonCase(name)}=${pythonLiteral(value)},`),
+    ...values.map(([name, value]) => `    ${snakeCase(name)}=${pythonLiteral(value)},`),
     `)`,
   ],
   comment: (text) => `# ${text}`,

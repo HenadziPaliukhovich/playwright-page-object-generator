@@ -96,7 +96,7 @@ function generateMethods(
     return [
       ...components.flatMap((name) => [
         `    @property`,
-        `    def ${snakeCase(componentMember(name))}(self):`,
+        `    def ${snakeCase(componentMember(name, language))}(self):`,
         `        return ${name}(self.page)`,
         ``,
       ]),
@@ -120,7 +120,7 @@ function generateMethods(
     );
   }
   components.forEach((name) => {
-    methods.push(`  get ${componentMember(name)}() {`, `    return new ${name}(this.page);`, `  }`, ``);
+    methods.push(`  get ${componentMember(name, language)}() {`, `    return new ${name}(this.page);`, `  }`, ``);
   });
   if (!isComponent) {
     methods.push(
@@ -144,9 +144,9 @@ function generateMethods(
 }
 
 /** Name of the member that holds a component, e.g. "header" for HeaderComponent. */
-export function componentMember(className: string): string {
-  const name = className.replace(/(?<=.)Component$/, '');
-  return name[0].toLowerCase() + name.slice(1);
+export function componentMember(className: string, language: Language): string {
+  const [short, full] = [className.replace(/(?<=.)Component$/, ''), className].map((name) => name[0].toLowerCase() + name.slice(1));
+  return isReserved(short, language) ? full : short;
 }
 
 // Common action methods of TypeScript and JavaScript classes, which differ only in the type annotations
@@ -284,12 +284,14 @@ export function camelCase(str: string | undefined): string {
 }
 
 export function cssString(str: string): string {
-  return `"${str.replace(/["\\]/g, '\\$&').replace(/\n/g, '\\a ')}"`;
+  return `"${str.replace(/["\\]/g, '\\$&').replace(/[\n\r\f]/g, (c) => `\\${c.charCodeAt(0).toString(16)} `)}"`;
 }
 
 // Text as a string literal of the language
 export function quote(str: string, language: Language): string {
-  return language === 'python' ? JSON.stringify(str) : `'${escapeString(str)}'`;
+  const literal = language === 'python' ? JSON.stringify(str) : `'${escapeString(str)}'`;
+  // Regular expressions and editors take these for the end of the line
+  return literal.replace(/[\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16)}`);
 }
 
 function escapeString(str: string): string {
