@@ -5,6 +5,7 @@ import type { Page } from 'playwright';
 import type {
   Changes, GeneratorResult, Language, LiveCheck, PageCheck, PageSettings, SavedPage,
 } from '../shared/types.js';
+import { LANGUAGES } from '../shared/validation.js';
 import { memberNames } from './code.js';
 import { DEFAULT_TEST_ID, generatePageObject, InvalidInputError } from './generator.js';
 import { parseLocators, parseUrlOf, toLocator, type ParsedLocator } from './locator-parser.js';
@@ -40,6 +41,12 @@ export async function listTargets(dir: string, names: string[] = [], overrides: 
 
   const unknown = names.find((name) => !targets.has(name));
   if (unknown) {
+    const file = LANGUAGES.map((language) => pageFile(unknown, language)).find((file) => existsSync(path.join(dir, file)));
+    if (file) {
+      throw new InvalidInputError(
+        `${file} was written by hand or by a version before 1.0. Check it with "check ${file}". To be able to update it, move it away, generate the class again, and copy your own methods over.`
+      );
+    }
     const known = [...targets.keys()].join(', ');
     throw new InvalidInputError(`There is no page object "${unknown}" in ${dir}.${known ? ` Known: ${known}` : ''}`);
   }

@@ -218,6 +218,9 @@ describe('checkPages', () => {
 
     expect((await check())[0].error).toContain('does not exist');
     await expect(check('OtherPage')).rejects.toThrow('There is no page object "OtherPage"');
+    mkdirSync(file('pages'), { recursive: true });
+    writeFileSync(file('pages/OtherPage.ts'), 'export class OtherPage {}');
+    await expect(check('OtherPage')).rejects.toThrow('check pages/OtherPage.ts');
   });
 });
 
