@@ -30,8 +30,12 @@ export async function listTargets(dir: string, names: string[] = [], overrides: 
   const [config, saved] = await Promise.all([readConfig(dir), readSavedPages(dir)]);
   const targets = new Map<string, Target>();
   saved.forEach((page) => {
-    // Components take over how the pages are opened now, for example with another login
-    const settings = page.component ? { ...page.settings, ...config?.defaults, components: undefined } : page.settings;
+    let { settings } = page;
+    if (page.component) {
+      // Components take over how the pages are opened now, for example with another login
+      const current = config?.pages.find(({ url }) => url === page.url)?.settings ?? { ...settings, ...config?.defaults };
+      settings = { ...current, within: settings.within, components: undefined };
+    }
     targets.set(page.name, { name: page.name, language: page.language, url: page.url, settings, saved: page });
   });
   config?.pages.forEach(({ name, url, settings }) => {
@@ -250,8 +254,9 @@ async function checkLocator(
     // Roles are found only while the element is displayed, which may need a click first
     const hidden = await countAll(true);
     return { ...result, status: hidden > 0 ? 'hidden' : 'missing', count: hidden };
-  } catch {
-    // For example an unknown role or an invalid selector
+  } catch (error) {
+    // Only a locator that Playwright cannot read is skipped. Other errors, such as a crash, concern the whole page.
+    if (!/selector|SyntaxError/.test(messageOf(error).split('\n')[0])) throw new Error(messageOf(error).split('\n')[0]);
     return { ...result, status: 'skipped' };
   }
 }

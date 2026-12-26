@@ -55,6 +55,8 @@ export function createApp(projectDir?: string) {
   const post = (route: string, handler: (body: Record<string, unknown>) => Promise<unknown>) => {
     api.post(route, async (req, res, next) => {
       try {
+        // Browsers let other websites send only different types without asking
+        if (!req.is('json')) return void res.status(415).json({ error: 'The request must contain JSON' });
         res.json(await handler(req.body ?? {}));
       } catch (error) {
         next(error);

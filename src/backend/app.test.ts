@@ -150,7 +150,7 @@ describe('project', () => {
       method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ ...request, className: 'EvilPage' }),
     });
 
-    expect(response.status).toBe(400);
+    expect(response.status).toBe(415);
     expect(existsSync(path.join(dir, 'pages/EvilPage.ts'))).toBe(false);
   });
 });

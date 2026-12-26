@@ -106,7 +106,10 @@ export function findConflict(saved: SavedPage | undefined, source: string | unde
   if (hash === undefined) {
     return `${file} already exists and has no generated part. Choose another name, or move the file away.`;
   }
-  return saved && saved.hash !== hash
+  if (!saved) {
+    return `${file} exists, but its description in ${STATE_FOLDER}/ is missing, so changes in the generated part could get lost. Restore the description from version control, or use --force on the command line.`;
+  }
+  return saved.hash !== hash
     ? `The generated part of ${file} was edited by hand. Move your changes below "endregion", because an update would replace them.`
     : null;
 }

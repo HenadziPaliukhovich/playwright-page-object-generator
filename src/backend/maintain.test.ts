@@ -157,7 +157,9 @@ describe('updatePages', () => {
     pages['/b'] = `${header}<main><button>Pay</button></main>`;
     configure({
       components: { HeaderComponent: 'header' },
-      pages: [{ name: 'FirstPage', url: `${base}/a` }, { name: 'SecondPage', url: `${base}/b` }],
+      // The component is opened like its page, without the login of the project
+      storageState: '.auth/missing.json',
+      pages: [{ name: 'FirstPage', url: `${base}/a`, storageState: null }, { name: 'SecondPage', url: `${base}/b`, storageState: null }],
     });
     await update();
 
@@ -173,7 +175,9 @@ describe('updatePages', () => {
     expect((await update()).map(({ name, action }) => [name, action])).toEqual([
       ['FirstPage', 'unchanged'], ['HeaderComponent', 'updated'], ['SecondPage', 'unchanged'],
     ]);
-    expect((await check()).map(brokenOf)).toEqual([[], [], []]);
+    const checks = await check();
+    expect(checks.map(brokenOf)).toEqual([[], [], []]);
+    expect(checks.map(({ error }) => error)).toEqual([undefined, undefined, undefined]);
   });
 
   it.each([
@@ -188,6 +192,19 @@ describe('updatePages', () => {
     writeFileSync(file('page-objects.config.json'), typeof config === 'string' ? config : JSON.stringify(config));
 
     await expect(listTargets(dir)).rejects.toThrow(message);
+  });
+});
+
+describe('the description of a class', () => {
+  it('has to exist before the generated part is replaced', async () => {
+    configureLogin();
+    await update();
+    rmSync(file('.page-objects/LoginPage.json'));
+    const edited = read('pages/LoginPage.ts').replace('// #endregion', '// mine\n  // #endregion');
+    writeFileSync(file('pages/LoginPage.ts'), edited);
+    expect((await update())[0].error).toContain('is missing');
+    expect(read('pages/LoginPage.ts')).toBe(edited);
+    expect(await update({ force: true })).toMatchObject([{ action: 'updated' }]);
   });
 });
 
@@ -211,6 +228,14 @@ describe('checkPages', () => {
     const result = await checkFile(file('Own.ts'), undefined, { allowLocal: true }, dir);
     expect(result.locators.map(({ status, count }) => [status, count])).toEqual([['ok', 1], ['ok', 2], ['missing', 0]]);
     expect((await checkFile(file('Own.ts'), `${base}/missing`, { allowLocal: true }, dir)).error).toContain('HTTP 404');
+  });
+
+  it('does not pass when the page breaks while it is checked', async () => {
+    configureLogin();
+    await update();
+    pages['/login'] = '<script>setInterval(() => location.reload(), 5)</script>' + '<p>text</p>'.repeat(20000);
+    const [{ error, locators }] = await check();
+    expect(Boolean(error) || locators.some(isBroken)).toBe(true);
   });
 
   it('says why a page cannot be checked', async () => {
