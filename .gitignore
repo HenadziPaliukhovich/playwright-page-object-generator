@@ -56,3 +56,6 @@ playwright-report/
 
 # Saved logins
 .auth/
+
+# Packed npm package
+*.tgz
