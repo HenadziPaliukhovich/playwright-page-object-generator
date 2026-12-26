@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { type NextFunction, type Request, type Response } from 'express';
-import type { GeneratorResult, Language, PageSettings, SavedPage } from '../shared/types.js';
+import type { Language, PageSettings, SavedPage } from '../shared/types.js';
 import { validateClassName, validateLanguage, validatePageUrl, validateSettings } from '../shared/validation.js';
 import { BrowserUnavailableError } from './browser.js';
 import { checkLocators } from './check-locators.js';
@@ -118,7 +118,7 @@ export function createApp(projectDir?: string) {
   post('/project/preview', async ({ name }) => {
     const dir = getProject();
     const [target] = await listTargets(dir, [String(name)]);
-    const { html, ...result }: GeneratorResult & { html: string } = await asInputError(generateFromPage(dir, target));
+    const { html, isRedirected: _, ...result } = await asInputError(generateFromPage(dir, target));
     const { language, url, settings } = target;
     return { result, request: { html, className: target.name, language, pageUrl: url, settings, fromProject: true } };
   });

@@ -273,25 +273,33 @@ async function runGenerate(args: string[]) {
   if (invalidUrl) throw new Error(invalidUrl);
 
   const dir = resolveDir(values.project);
-  const { readConfig } = await import('./backend/project-store.js');
+  const { pageFile, readConfig, readSavedComponents, readSavedPage, withoutExistingComponents } = await import('./backend/project-store.js');
   const config = values.project === undefined ? undefined : await readConfig(dir);
   const settings = { ...config?.defaults, ...readSettings(values, dir) };
   const language = (values.lang ?? config?.language ?? 'typescript') as Language;
 
+  if (values.project !== undefined && !values.force) {
+    const saved = await readSavedPage(dir, values.name);
+    if (saved && saved.language !== language) {
+      throw new Error(`${values.name} already exists in ${pageFile(values.name, saved.language)}. Choose another name, or use --force.`);
+    }
+  }
+
   const page = await openPage(input, isUrl, settings, dir);
-  const result = generatePageObject(page.html, values.name, language, { pageUrl, settings });
+  const previousComponents = values.project === undefined ? undefined : await readSavedComponents(dir, settings);
+  const result = generatePageObject(page.html, values.name, language, { pageUrl, settings, previousComponents });
   [...page.warnings, ...result.warnings].forEach((warning) => console.error(`Warning: ${warning}`));
 
   if (values.project !== undefined) {
-    const [classFile, testFile, ...otherFiles] = result.files;
+    const [classFile, testFile, ...otherFiles] = withoutExistingComponents(dir, result.files);
     if (!values.force) {
       checkMissing([classFile, testFile].map((file) => path.join(dir, file.path)), ` To keep your changes, use "update ${values.name}" instead.`);
     }
     for (const file of [classFile, testFile]) await write(path.join(dir, file.path), file.content, true);
     for (const file of otherFiles) {
-      // The configuration and shared components belong to the user once they exist
+      // The configuration belongs to the user once it exists
       const target = path.join(dir, file.path);
-      if (file === otherFiles.findLast(({ kind }) => kind === 'state')) await write(target, file.content, true);
+      if (file.kind === 'state') await write(target, file.content, true);
       else if (!existsSync(target)) await write(target, file.content, false);
     }
     console.log(`Created ${path.join(dir, classFile.path)} with ${result.locatorsGenerated} locator(s)`);

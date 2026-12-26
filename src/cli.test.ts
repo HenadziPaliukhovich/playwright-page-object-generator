@@ -72,6 +72,18 @@ describe('generate command', () => {
     expect(refused.stderr).toContain('already exists. Use --force');
   });
 
+  it('does not forget a class that was generated in another language', () => {
+    const args = ['page.html', '--project', '.', '--name', 'LoginPage'];
+    run(args);
+    const before = read('.page-objects/LoginPage.json');
+
+    const { status, stderr } = run([...args, '--lang', 'python']);
+    expect(status).toBe(1);
+    expect(stderr).toContain('LoginPage already exists in pages/LoginPage.ts');
+    expect(read('.page-objects/LoginPage.json')).toBe(before);
+    expect(existsSync(path.join(dir, 'pages/login_page.py'))).toBe(false);
+  });
+
   it.each([
     [['page.html'], '--name is required'],
     [['http://127.0.0.1:1/', '--name', 'LoginPage'], 'not allowed'],
