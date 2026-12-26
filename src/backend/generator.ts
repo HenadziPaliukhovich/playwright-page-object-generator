@@ -1,11 +1,14 @@
-import { parse, type DefaultTreeAdapterTypes } from 'parse5';
-import type { GeneratorOptions, GeneratorResult, Language, Locator } from '../shared/types.js';
 import { buildExampleTest } from './example-test.js';
-import { buildFormMethods, findForms, type Form } from './forms.js';
+import type {
+  Changes, GeneratorOptions, GeneratorResult, Language, Locator, PageSettings, SavedElement, SavedPage, Strategy, StyleSettings,
+} from '../shared/types.js';
+import { buildClass, buildFileName, camelCase, componentMember, cssString, isReserved, memberNames, pythonCase, renderLocator } from './code.js';
+import {
+  ancestors, displayedChildren, getAttr, getText, isElement, parentElement, parseHtml, shadowRootOf, walk, type Element, type Node,
+} from './dom.js';
+import { closestForm, findForms, isSubmitButton } from './forms.js';
 import { buildGuide, buildProjectFiles } from './project.js';
-
-type Node = DefaultTreeAdapterTypes.Node;
-type Element = DefaultTreeAdapterTypes.Element;
+import { hashOfGeneratedPart } from './source-code.js';
 
 export interface ElementInfo {
   node: Element;
@@ -14,13 +17,19 @@ export interface ElementInfo {
   name?: string;
   id?: string;
   value?: string;
+  // Accessible name from the content
   text: string;
+  // Text for getByText
+  ownText: string;
   placeholder?: string;
   label?: Label;
   role?: string;
   dataTestId?: string;
   // Index of the document that contains the element: the page or one of its frames
   index: LocatorIndex;
+  style: StyleSettings;
+  // The part of the page that the class is for, if it is not for all of it
+  root?: Element;
   frames: string[];
   // Not displayed when the page opens, e.g. because it is in a closed dialog
   hidden: boolean;
@@ -34,6 +43,8 @@ interface Label {
   text: string;
   // Includes the content of nested controls, which Playwright treats as part of the label
   fullText: string;
+  // Name of the control for getByRole. Unlike the text for getByLabel, it includes the content of slots.
+  name: string;
 }
 
 // The locators of the class by name, each with the element that it was made for
@@ -45,10 +56,20 @@ export class InvalidInputError extends Error {}
 // Set by render-page.ts on elements that are not displayed ("hidden") or not clickable ("covered")
 export const STATE_ATTRIBUTE = 'data-pog-state';
 
-const MAX_FRAME_DEPTH = 5;
+// Set by render-page.ts on elements in a control that do not continue the line of text around them
+export const BLOCK_ATTRIBUTE = 'data-pog-block';
 
-// Address in the generated code if the user did not give one
-export const EXAMPLE_URL = 'https://example.com';
+const BLOCK_TAGS = new Set(['br', 'div', 'p', 'li', 'ul', 'ol', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'section', 'article', 'table', 'tr', 'td', 'th', 'img']);
+
+// Set by render-page.ts on the parts of the page that the user selected: a JSON list of the selectors
+export const PART_ATTRIBUTE = 'data-pog-part';
+
+export const DEFAULT_TEST_ID = 'data-testid';
+
+// Attributes that other test tools use for the same purpose
+const OTHER_TEST_IDS = ['data-test', 'data-test-id', 'data-qa', 'data-cy', 'data-e2e', 'data-automation-id'];
+
+const MAX_FRAME_DEPTH = 5;
 
 // Elements by locator kind and the value that this kind of locator is compared with
 type LocatorIndex = Map<string, { values: Map<string, ElementInfo[]>; searchText?: string }>;
@@ -71,42 +92,18 @@ const CONTROL_ROLES = new Set([
 // Tags that make a good starting point for a locator if the page has only one of them
 const LANDMARK_TAGS = new Set(['header', 'nav', 'main', 'aside', 'footer', 'dialog', 'form']);
 
+// Tags of parts that usually are the same on all pages
+const SHARED_TAGS = new Set(['header', 'nav', 'aside', 'footer']);
+
 // Ids that UI libraries number anew on every page load or build
 const GENERATED_ID =
-  /^[:«_]r[\da-z]*[:»_]|^(radix-|headlessui-|mui-|ember|mat-|cdk-|react-select-|downshift-|ext-gen|gwt-uid-).*\d|[\da-f]{8}-[\da-f]{4}-/i;
-
-// Members of the generated classes that an element must not shadow
-const RESERVED_MEMBERS = new Set([
-  'constructor', 'page', 'click', 'fill', 'select', 'getText', 'isVisible', 'isChecked', 'check', 'uncheck',
-  'goto',
-]);
-
-const PYTHON_KEYWORDS = new Set([
-  'and', 'as', 'assert', 'async', 'await', 'break', 'class', 'continue', 'def', 'del', 'elif', 'else',
-  'except', 'finally', 'for', 'from', 'global', 'if', 'import', 'in', 'is', 'lambda', 'nonlocal', 'not',
-  'or', 'pass', 'raise', 'return', 'try', 'while', 'with', 'yield',
-]);
-
-// "property" would break the @property decorators that follow it in the class body
-const PYTHON_RESERVED_MEMBERS = new Set([
-  ...PYTHON_KEYWORDS, 'property', 'self', 'page', 'click', 'fill', 'select', 'get_text', 'is_visible',
-  'is_checked', 'check', 'uncheck', 'goto',
-]);
-
-const CYRILLIC_TO_LATIN: Record<string, string> = {
-  а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ё: 'e', ж: 'zh', з: 'z', и: 'i', й: 'y', к: 'k', л: 'l',
-  м: 'm', н: 'n', о: 'o', п: 'p', р: 'r', с: 's', т: 't', у: 'u', ф: 'f', х: 'kh', ц: 'ts', ч: 'ch', ш: 'sh',
-  щ: 'shch', ъ: '', ы: 'y', ь: '', э: 'e', ю: 'yu', я: 'ya', і: 'i', ї: 'yi', є: 'ye', ґ: 'g', ў: 'u',
-};
-
-// Letters without a decomposed form
-const SPECIAL_LATIN: Record<string, string> = { ß: 'ss', æ: 'ae', œ: 'oe', ø: 'o', ł: 'l', đ: 'd' };
+  /[:«]r[\da-z]*[:»]|^_r_[\da-z]+_|^(radix-|headlessui-|mui-|ember|mat-|cdk-|react-select-|downshift-|ext-gen|gwt-uid-|rc[-_]|el-id-|chakra-|v-|reka-|bits-|tippy-|popper-).*\d|^(input|checkbox|radio|switch|select|menu)-v?-?\d+$|[\da-f]{8}-[\da-f]{4}-/i;
 
 export function generatePageObject(
   html: string,
   className: string,
   language: Language = 'typescript',
-  { pageUrl, names = {}, exclude = [] }: GeneratorOptions = {}
+  { pageUrl, names = {}, exclude, settings = {}, previous, reserved = [], component = false }: GeneratorOptions = {}
 ): GeneratorResult {
   const warnings: string[] = [];
 
@@ -120,36 +117,56 @@ export function generatePageObject(
       throw new Error('HTML cannot be empty');
     }
 
-    // Warn if HTML is very large (>1MB)
-    if (trimmedHtml.length > 1048576) {
-      warnings.push('⚠️  HTML is very large (>1MB). Generation may take 30+ seconds.');
-    } else if (trimmedHtml.length > 500000) {
-      warnings.push('⚠️  HTML is large (>500KB). Generation may take 10+ seconds.');
-    }
-
-    const elements = extractInteractiveElements(trimmedHtml);
+    const page = readPage(trimmedHtml, settings);
+    const { elements, components } = page;
 
     if (elements.length === 0) {
       warnings.push('No interactive elements found in HTML. Add buttons, inputs, or links.');
     }
+    if (page.otherTestId) {
+      warnings.push(`The page has ${page.otherTestId} attributes. Set it as the test id attribute to use them in the locators.`);
+    }
 
-    const all = generateLocators(elements, language, names, exclude, warnings);
+    if (page.hasOpenDialog && settings.click?.length) {
+      warnings.push('A dialog is open on the page. To get a class for the dialog only, limit it to the part [role="dialog"].');
+    }
+
+    const members = [...reserved, ...components.map(componentMember)];
+    const all = generateLocators(elements, language, { names, exclude, previous, members, naming: settings.naming }, warnings);
     const included = all.filter((entry) => entry.included);
     const locators: Locators = Object.fromEntries(
       included.map(({ base, locator, element }) => [`${base}Locator`, { ...locator, element }])
     );
     const memberName = (base: string) => (language === 'python' ? pythonCase(base) : `${base}Locator`);
-    const forms = findForms(locators, language);
-    const code = buildClass(className, locators, generateMethods(locators, forms, language, pageUrl), language);
-    const exampleTest = buildExampleTest(className, locators, forms, language, pageUrl);
+    const forms = findForms(locators, language, members);
+    const content = { forms, pageUrl, components, isComponent: component };
+    const code = buildClass(className, locators, content, language);
+    const exampleTest = component ? '' : buildExampleTest(className, locators, forms, language, pageUrl, settings);
     const fileName = buildFileName(className, language);
-    const files = buildProjectFiles(className, fileName, code, exampleTest, language);
+    const state: SavedPage = {
+      version: 1,
+      name: className,
+      language,
+      ...(pageUrl && { url: pageUrl }),
+      ...(component && { component }),
+      settings,
+      elements: all.map(({ base, included, locator, element }) => describeSaved(base, included, locator, element)),
+      hash: hashOfGeneratedPart(code)!,
+    };
+    const componentFiles = components.flatMap((name) =>
+      generatePageObject(html, name, language, {
+        pageUrl,
+        component: true,
+        settings: { ...settings, within: settings.components![name], components: undefined },
+      }).files.filter(({ kind }) => kind !== 'config')
+    );
+    const files = buildProjectFiles(className, fileName, code, exampleTest, language, state, componentFiles);
 
     return {
       code,
       fileName,
       exampleTest,
-      projectStructure: buildGuide(files, language),
+      projectStructure: component ? '' : buildGuide(files, language, settings),
       files,
       elementCount: elements.length,
       locatorsGenerated: included.length,
@@ -165,40 +182,149 @@ export function generatePageObject(
         code: renderLocator(locator, language),
         included,
         hidden: element.hidden,
+        kind: getKind(element),
+        fragile: locator.nth !== undefined || isUnnamedControl(element),
       })),
+      parts: page.parts,
+      ...(previous && { changes: compare(previous, all, language) }),
       warnings,
     };
   } catch (error) {
     if (error instanceof InvalidInputError) throw error;
-    throw new Error(`Failed to generate Page Object: ${String(error)}`);
+    throw new Error(`Failed to generate Page Object: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
 
-function extractInteractiveElements(html: string, frames: string[] = [], frameHidden = false): ElementInfo[] {
-  const nodes = [...walk(parse(html))].filter(isElement);
+// First and last position of an element and its content in the page
+const positions = new WeakMap<Node, [number, number]>();
+
+function contains(outer: Element, inner: Element): boolean {
+  const [start, end] = positions.get(outer)!;
+  const position = positions.get(inner)![0];
+  return position > start && position <= end;
+}
+
+interface ParsedPage {
+  elements: ElementInfo[];
+  // Names of the components that the page has
+  components: string[];
+  parts: GeneratorResult['parts'];
+  otherTestId?: string;
+  hasOpenDialog: boolean;
+}
+
+function readPage(html: string, settings: PageSettings): ParsedPage {
+  const nodes = [...walk(parseHtml(html))].filter(isElement);
+  let root: Element | undefined;
+  if (settings.within) {
+    const found = findParts(nodes, settings.within);
+    if (found.length !== 1) {
+      throw new InvalidInputError(
+        `The selector "${settings.within}" ${found.length === 0 ? 'matches nothing' : `matches ${found.length} parts`} on the page. It must match exactly one part.`
+      );
+    }
+    root = found[0];
+  }
+  const components = Object.entries(settings.components ?? {}).flatMap(([name, selector]) => {
+    const found = findParts(nodes, selector);
+    return found.length === 1 && found[0] !== root ? [{ name, node: found[0] }] : [];
+  });
+  const elements = extractInteractiveElements(nodes, settings, { root, leaveOut: components.map(({ node }) => node) });
+  const testId = settings.testIdAttribute ?? DEFAULT_TEST_ID;
+  const count = (name: string) => nodes.filter((node) => getAttr(node, name)).length;
+
+  return {
+    elements,
+    components: components.map(({ name }) => name),
+    parts: root ? [] : findSharedParts(nodes, elements),
+    hasOpenDialog: !root && findOpenDialog(nodes) !== undefined,
+    otherTestId: count(testId) > 0 ? undefined : OTHER_TEST_IDS.find((name) => count(name) > 0),
+  };
+}
+
+// Parts that a selector of the user matches. render-page.ts marks them; simple selectors work without a browser.
+function findParts(nodes: Element[], selector: string): Element[] {
+  const marked = nodes.filter((node) => (JSON.parse(getAttr(node, PART_ATTRIBUTE) || '[]') as string[]).includes(selector));
+  if (marked.length > 0) return marked;
+  return nodes.filter((node) => {
+    const id = getAttr(node, 'id');
+    return getLandmarkSelectors(node).includes(selector) || (id && idSelector(id) === selector);
+  });
+}
+
+/** Whether the generator finds all the parts by itself. */
+export function hasParts(html: string, selectors: string[]): boolean {
+  const nodes = [...walk(parseHtml(html))].filter(isElement);
+  return selectors.every((selector) => findParts(nodes, selector).length > 0);
+}
+
+// Headers, menus and footers with controls
+function findSharedParts(nodes: Element[], elements: ElementInfo[]): GeneratorResult['parts'] {
+  const landmarks = nodes.filter((node) => SHARED_TAGS.has(node.tagName));
+  const found: Element[] = [];
+  return landmarks.flatMap((node) => {
+    if ([...ancestors(node)].some((ancestor) => found.includes(ancestor) || ['main', 'article', 'dialog'].includes(ancestor.tagName))) return [];
+    const selector = getLandmarkSelectors(node).find((value) => findParts(landmarks, value).length === 1);
+    const count = elements.filter((el) => el.frames.length === 0 && contains(node, el.node)).length;
+    if (!selector || count < 2) return [];
+    found.push(node);
+    const label = selector === node.tagName ? '' : camelCase(getAttr(node, 'aria-label') ?? getAttr(node, 'name'));
+    const words = [label, { aside: 'sidebar' }[node.tagName] ?? node.tagName].filter(Boolean);
+    return [{ name: `${words.map((word) => word[0].toUpperCase() + word.slice(1)).join('')}Component`, selector, count }];
+  });
+}
+
+interface ExtractOptions {
+  // Part of the page to look for elements in
+  root?: Element;
+  // Parts that have their own class. Their elements still count as matches of a locator.
+  leaveOut?: Element[];
+  frames?: string[];
+  frameHidden?: boolean;
+}
+
+function extractInteractiveElements(
+  nodes: Element[], style: StyleSettings, { root, leaveOut = [], frames = [], frameHidden = false }: ExtractOptions
+): ElementInfo[] {
   const labels = findLabels(nodes);
   const elements: (ElementInfo | { frame: Element; hidden: boolean })[] = [];
   const index: LocatorIndex = new Map();
   const hidden = new Set<Node>();
   const roleHidden = new Set<Node>();
 
+  // While a dialog is open, libraries set aria-hidden on the page behind it
+  const isBehindDialog = findOpenDialog(nodes) !== undefined;
+
+  nodes.forEach((node, i) => positions.set(node, [i, i]));
+  for (let i = nodes.length - 1; i >= 0; i--) {
+    const parent = positions.get(parentElement(nodes[i])!);
+    if (parent) parent[1] = Math.max(parent[1], positions.get(nodes[i])![1]);
+  }
+
   nodes.forEach((node) => {
-    const parent = node.parentNode as Element;
+    const parent = parentElement(node)!;
     if (hidden.has(parent) || isNotDisplayed(node, parent)) hidden.add(node);
     if (hidden.has(node) || roleHidden.has(parent) || getAttr(node, 'aria-hidden') === 'true') roleHidden.add(node);
+    if (root && !contains(root, node)) return;
 
     const info: ElementInfo = {
-      ...describeElement(node, labels.get(node)),
+      ...describeElement(node, labels.get(node), style.testIdAttribute),
       index,
+      style,
+      root,
       frames,
-      hidden: frameHidden || hidden.has(node),
+      hidden: frameHidden || hidden.has(node) || (isBehindDialog && roleHidden.has(node)),
       roleHidden: roleHidden.has(node),
       covered: getAttr(node, STATE_ATTRIBUTE) === 'covered',
     };
-    if (isInteractive(node)) {
-      elements.push(info);
-    } else if (node.tagName === 'iframe' && getAttr(node, 'srcdoc') && frames.length < MAX_FRAME_DEPTH) {
-      elements.push({ frame: node, hidden: info.hidden });
+    if (!leaveOut.some((part) => part === node || contains(part, node))) {
+      if (isInteractive(node)) {
+        // Libraries hide the native controls behind their own from the user in this way
+        const isForUser = !info.roleHidden || (info.hidden && getAttr(node, 'aria-hidden') !== 'true') || getAttr(node, 'tabindex') !== '-1';
+        if (isForUser) elements.push(info);
+      } else if (node.tagName === 'iframe' && getAttr(node, 'srcdoc') && frames.length < MAX_FRAME_DEPTH) {
+        elements.push({ frame: node, hidden: info.hidden });
+      }
     }
 
     // Other elements are indexed as well, because locators can match them too
@@ -215,86 +341,62 @@ function extractInteractiveElements(html: string, frames: string[] = [], frameHi
     if (rowRole) add('row', rowRole);
   });
 
-  return elements.flatMap((item) =>
-    'frame' in item
-      ? extractInteractiveElements(getAttr(item.frame, 'srcdoc')!, [...frames, frameSelector(item.frame, index)], item.hidden)
-      : item
+  return elements.flatMap((item) => {
+    if (!('frame' in item)) return item;
+    const content = [...walk(parseHtml(getAttr(item.frame, 'srcdoc')!))].filter(isElement);
+    return extractInteractiveElements(content, style, {
+      frames: [...frames, frameSelector(item.frame, nodes, index, root, style.testIdAttribute)],
+      frameHidden: item.hidden,
+    });
+  });
+}
+
+function findOpenDialog(nodes: Element[]): Element | undefined {
+  return nodes.find((node) =>
+    ['dialog', 'alertdialog'].includes(getAttr(node, 'role') ?? node.tagName)
+    && ![node, ...ancestors(node)].some((el) => isNotDisplayed(el, parentElement(el)) || getAttr(el, 'aria-hidden') === 'true')
   );
 }
 
-function isNotDisplayed(el: Element, parent: Node | null): boolean {
+function isNotDisplayed(el: Element, parent: Element | undefined): boolean {
   return getAttr(el, 'hidden') !== undefined
     || getAttr(el, STATE_ATTRIBUTE) === 'hidden'
     || (el.tagName === 'dialog' && getAttr(el, 'open') === undefined)
-    || (parent?.nodeName === 'details' && el.tagName !== 'summary' && getAttr(parent as Element, 'open') === undefined)
+    || (parent?.tagName === 'details' && el.tagName !== 'summary' && getAttr(parent, 'open') === undefined)
     || /(^|;)\s*(display\s*:\s*none|visibility\s*:\s*hidden)/i.test(getAttr(el, 'style') ?? '');
 }
 
-function frameSelector(el: Element, index: LocatorIndex): string {
+function frameSelector(el: Element, nodes: Element[], index: LocatorIndex, root: Element | undefined, testId = DEFAULT_TEST_ID): string {
   const id = stableId(el);
   if (id) return idSelector(id);
-  const siblings = [...walk(rootOf(el))].filter(isElement).filter((node) => node.tagName === 'iframe');
-  for (const name of ['data-testid', 'name', 'title', 'src']) {
+  const siblings = nodes.filter((node) => node.tagName === 'iframe');
+  for (const name of [testId, 'name', 'title', 'src']) {
     const value = getAttr(el, name);
     if (value && siblings.filter((node) => getAttr(node, name) === value).length === 1) {
       return `iframe[${name}=${cssString(value)}]`;
     }
   }
-  return buildCssPath(el, index);
+  return buildCssPath(el, index, root);
 }
 
-function rootOf(node: Node): Node {
-  let root = node;
-  while ('parentNode' in root && root.parentNode) root = root.parentNode;
-  return root;
+// The id or name, unless it looks like one that changes with every page load
+function getStableAttr(el: Element, attribute: 'id' | 'name'): string | undefined {
+  const value = getAttr(el, attribute);
+  return value && !GENERATED_ID.test(value) ? value : undefined;
 }
 
-// Yields the nodes in document order, without recursion so that deep markup is safe
-export function* walk(root: Node, skipContent?: (node: Node) => boolean): Generator<Node> {
-  const stack = [root];
-  while (stack.length > 0) {
-    const node = stack.pop()!;
-    yield node;
-    if ('childNodes' in node && !(node !== root && skipContent?.(node))) {
-      for (let i = node.childNodes.length - 1; i >= 0; i--) {
-        stack.push(node.childNodes[i]);
-      }
-    }
-  }
-}
-
-export function isElement(node: Node): node is Element {
-  return 'tagName' in node;
-}
-
-export function getAttr(el: Element, name: string): string | undefined {
-  return el.attrs.find((attr) => attr.name === name)?.value;
-}
-
-// The id, unless it looks like one that changes with every page load
-function stableId(el: Element): string | undefined {
-  const id = getAttr(el, 'id');
-  return id && !GENERATED_ID.test(id) ? id : undefined;
-}
-
-export function getText(node: Node, skipContent?: (node: Node) => boolean): string {
-  let text = '';
-  for (const child of walk(node, skipContent)) {
-    if (child.nodeName === '#text') {
-      text += (child as DefaultTreeAdapterTypes.TextNode).value;
-    }
-  }
-  return text.replace(/\s+/g, ' ').trim();
-}
+const stableId = (el: Element) => getStableAttr(el, 'id');
 
 // Name that an element gets from its content, including icons, or else from a title
 function getContentName(el: Element): string {
   let name = '';
   let childTitle = '';
-  for (const node of walk(el, (child) => isElement(child) && (isHidden(child) || getIconName(child) !== undefined))) {
+  const skipContent = (child: Node) => isElement(child) && (isHidden(child) || getIconName(child) !== undefined);
+  for (const node of walk(el, skipContent, displayedChildren)) {
     if (node.nodeName === '#text') {
-      name += (node as DefaultTreeAdapterTypes.TextNode).value;
+      name += getValue(node);
     } else if (isElement(node) && node !== el && !isHidden(node)) {
+      if (BLOCK_TAGS.has(node.tagName) || getAttr(node, BLOCK_ATTRIBUTE) !== undefined) name += ' ';
       name += getIconName(node) ?? '';
       childTitle ||= getAttr(node, 'title')?.trim() ?? '';
     }
@@ -302,10 +404,15 @@ function getContentName(el: Element): string {
   return [name, childTitle, getAttr(el, 'title') ?? ''].map((text) => text.replace(/\s+/g, ' ').trim()).find(Boolean) ?? '';
 }
 
+function getValue(textNode: Node): string {
+  return 'value' in textNode ? textNode.value : '';
+}
+
 function isHidden(el: Element): boolean {
   return ['style', 'script', 'noscript'].includes(el.tagName)
     || getAttr(el, 'aria-hidden') === 'true'
-    || getAttr(el, 'hidden') !== undefined;
+    || getAttr(el, 'hidden') !== undefined
+    || getAttr(el, STATE_ATTRIBUTE) === 'hidden';
 }
 
 // Name of an element that replaces its content, or undefined if the content counts
@@ -326,7 +433,7 @@ function isInteractive(el: Element): boolean {
   return ['button', 'textarea', 'select'].includes(el.tagName) || CONTROL_ROLES.has(getAttr(el, 'role') ?? '');
 }
 
-function describeElement(el: Element, label: Label | undefined) {
+function describeElement(el: Element, label: Label | undefined, testIdAttribute = DEFAULT_TEST_ID) {
   const tag = el.tagName;
   const type = getAttr(el, 'type')?.toLowerCase();
   const isButtonInput = tag === 'input' && BUTTON_INPUT_TYPES.has(type ?? '');
@@ -352,38 +459,49 @@ function describeElement(el: Element, label: Label | undefined) {
     node: el,
     tag,
     type,
-    name: getAttr(el, 'name'),
+    name: getStableAttr(el, 'name'),
     id: stableId(el),
     value: getAttr(el, 'value'),
     text,
+    ownText: isInteractive(el) && !['input', 'select', 'textarea'].includes(tag) ? getText(el) : '',
     placeholder: getAttr(el, 'placeholder'),
     label,
     role,
-    dataTestId: getAttr(el, 'data-testid'),
+    dataTestId: getAttr(el, testIdAttribute),
   };
 }
 
 // Same precedence as Playwright: aria-labelledby, aria-label, then <label>
 function findLabels(nodes: Element[]): Map<Element, Label> {
   const labels = new Map<Element, Label>();
-  const byId = new Map<string, Element>();
+  // Ids are looked up in the same shadow root only
+  const byId = new Map<Element | undefined, Map<string, Element>>();
   nodes.forEach((el) => {
     const id = getAttr(el, 'id');
-    if (id && !byId.has(id)) byId.set(id, el);
+    if (!id) return;
+    const root = shadowRootOf(el);
+    const ids = byId.get(root) ?? new Map<string, Element>();
+    if (!ids.has(id)) ids.set(id, el);
+    byId.set(root, ids);
   });
+  const findById = (el: Element, id: string) => byId.get(shadowRootOf(el))?.get(id);
 
   nodes.forEach((el) => {
-    const labelledBy = (getAttr(el, 'aria-labelledby') ?? '').split(/\s+/).map((id) => byId.get(id)).find(Boolean);
+    const labelledBy = (getAttr(el, 'aria-labelledby') ?? '').split(/\s+/).map((id) => id && findById(el, id)).find(Boolean);
     const text = (labelledBy && getText(labelledBy)) || getAttr(el, 'aria-label')?.trim();
-    if (text) labels.set(el, { text, fullText: text });
+    if (text) labels.set(el, { text, fullText: text, name: text });
   });
 
   nodes.filter((el) => el.tagName === 'label').forEach((labelEl) => {
     const target = getAttr(labelEl, 'for');
-    const control = target === undefined ? findControl(labelEl) : byId.get(target);
-    const text = getText(labelEl, (node) => LABELABLE_TAGS.has(node.nodeName));
-    if (control && text && LABELABLE_TAGS.has(control.tagName) && !labels.has(control)) {
-      labels.set(control, { text, fullText: getText(labelEl) });
+    const control = target === undefined ? findControl(labelEl) : findById(labelEl, target);
+    const ownText = getText(labelEl, (node) => LABELABLE_TAGS.has(node.nodeName));
+    // getByLabel ignores the content that a web component gets from the page
+    const displayed = shadowRootOf(labelEl) ? getContentName(labelEl) : ownText;
+    const text = displayed.includes(ownText) ? ownText : '';
+    const name = text || displayed;
+    if (control && name && LABELABLE_TAGS.has(control.tagName) && !labels.has(control)) {
+      labels.set(control, { text, fullText: getText(labelEl), name });
     }
   });
 
@@ -392,11 +510,19 @@ function findLabels(nodes: Element[]): Map<Element, Label> {
 
 function findControl(labelEl: Element): Element | undefined {
   for (const node of walk(labelEl)) {
+    // The label belongs to the web component itself, not to the control in it
+    if (shadowRootOf(node) !== shadowRootOf(labelEl)) return undefined;
     if (isElement(node) && LABELABLE_TAGS.has(node.tagName) && getAttr(node, 'type')?.toLowerCase() !== 'hidden') {
       return node;
     }
   }
   return undefined;
+}
+
+interface Candidate {
+  kind: string;
+  indexedValue: string;
+  locator: Locator;
 }
 
 interface LocatorEntry {
@@ -406,21 +532,23 @@ interface LocatorEntry {
   locator: Locator;
   element: ElementInfo;
   included: boolean;
+  // The same element in the earlier version of the class
+  previous?: SavedElement;
+}
+
+interface NamingOptions {
+  names: Record<number, string>;
+  exclude?: number[];
+  previous?: SavedPage;
+  // Names of other members of the class
+  members: string[];
+  naming: StyleSettings['naming'];
 }
 
 function generateLocators(
-  elements: ElementInfo[],
-  language: Language,
-  names: Record<number, string>,
-  exclude: number[],
-  warnings: string[]
+  elements: ElementInfo[], language: Language, { names, exclude, previous, members, naming }: NamingOptions, warnings: string[]
 ): LocatorEntry[] {
-  const entries: LocatorEntry[] = [];
-  const usedNames = new Set<string>();
-  const counters = new Map<string, number>();
-  const ambiguous = new Map<string, number>();
-  const unnamed: string[] = [];
-  const excluded = new Set(exclude);
+  const drafts: Draft[] = [];
   const inRows = new Set<ElementInfo>();
   const inEqualRows = new Set<ElementInfo>();
 
@@ -428,28 +556,19 @@ function generateLocators(
     // One locator with the row as a parameter stands for this element in all rows
     if (inRows.has(el)) return;
 
-    const generated = generateLocator(el);
-    if (!generated) {
-      warnings.push(`Could not generate locator for element at index ${idx}`);
-      return;
-    }
-    let { locator, matches } = generated;
-    let suffix = '';
+    const { locator: first, matches } = generateLocator(el);
+    let locator = first;
+    let preferred: Locator | undefined;
     if (matches.length > 1) {
-      const members = inEqualRows.has(el) ? [] : findInRows(el, matches);
-      const row = members.length > 0 ? describeRow(members) : undefined;
-      members.forEach((member) => (row ? inRows : inEqualRows).add(member));
+      const { members: rowMembers, row } = inEqualRows.has(el) ? { members: [] } : findInRows(el, matches);
+      rowMembers.forEach((member) => (row ? inRows : inEqualRows).add(member));
       const scope = row ? undefined : findScope(el);
       if (row) {
         locator = { ...locator, row };
-        suffix = 'InRow';
       } else if (scope) {
         locator = scope;
       } else {
-        if (!excluded.has(idx)) {
-          const code = renderLocator(locator, language);
-          ambiguous.set(code, (ambiguous.get(code) ?? 0) + 1);
-        }
+        preferred = locator;
         locator = { ...locator, nth: matches.indexOf(el) };
       }
     } else if (!isUnnamedControl(el) && getOptions(el, true).every((option) => option.matches.length > 1)) {
@@ -457,33 +576,147 @@ function generateLocators(
       locator = findScope(el) ?? locator;
     }
     if (el.frames.length > 0) locator = { ...locator, frames: el.frames };
-
-    const autoName = generateLocatorName(el, idx, suffix, usedNames, counters, language);
-    const base = names[idx] === undefined ? autoName : checkName(names[idx], language);
-    if (isUnnamedControl(el) && !excluded.has(idx)) {
-      unnamed.push(language === 'python' ? pythonCase(base) : `${base}Locator`);
-    }
-    entries.push({ id: idx, base, locator, element: el, included: !excluded.has(idx) });
+    if (el.style.within) locator = { ...locator, within: el.style.within };
+    drafts.push({ idx, el, locator, preferred, name: getElementName(el, idx, naming) });
   });
 
-  const members = new Set<string>();
+  const known = previous ? matchPrevious(drafts, previous.elements) : new Map<Draft, SavedElement>();
+  const excluded = new Set(exclude ?? drafts.filter((draft) => known.get(draft)?.included === false).map(({ idx }) => idx));
+
+  // Elements keep their names, so new ones must not take them
+  const usedNames = new Set([
+    ...members.flatMap((name) => (language === 'python' ? memberNames(name, language) : [name])),
+    ...[...known.values()].flatMap(({ name }) => memberNames(name, language)),
+  ]);
+  const counters = new Map<string, number>();
+  const ambiguous = new Map<string, number>();
+  const unnamed: string[] = [];
+
+  const entries = drafts.map((draft): LocatorEntry => {
+    const { idx, el, locator, preferred, name } = draft;
+    const saved = known.get(draft);
+    const autoName = saved?.name ?? makeUnique(name + (locator.row ? 'InRow' : ''), usedNames, counters, language);
+    const base = names[idx] === undefined ? autoName : checkName(names[idx], language);
+    if (!excluded.has(idx)) {
+      if (isUnnamedControl(el)) unnamed.push(language === 'python' ? pythonCase(base) : `${base}Locator`);
+      if (preferred) {
+        const code = renderLocator(preferred, language);
+        ambiguous.set(code, (ambiguous.get(code) ?? 0) + 1);
+      }
+    }
+    return { id: idx, base, locator, element: el, included: !excluded.has(idx), previous: saved };
+  });
+
+  const reserved = new Set(members.flatMap((name) => (language === 'python' ? memberNames(name, language) : [name])));
+  const taken = new Set<string>();
   entries.filter((entry) => entry.included).forEach(({ base }) => {
     memberNames(base, language).forEach((member) => {
-      if (members.has(member)) throw new InvalidInputError(`The name "${base}" is used by two elements. Please choose a different name.`);
-      members.add(member);
+      if (reserved.has(member)) throw new InvalidInputError(`The name "${base}" is used by another member of the class. Please rename one of them.`);
+      if (taken.has(member)) throw new InvalidInputError(`The name "${base}" is used by two elements. Please choose a different name.`);
+      taken.add(member);
     });
   });
 
   ambiguous.forEach((count, code) => {
-    warnings.push(`${count} locator(s) use ${code} with a position (nth), because it matches several elements. A data-testid would be more stable.`);
+    warnings.push(`${count} locator(s) use ${code} with a position (nth), because it matches several elements. A test id would be more stable.`);
   });
 
   if (unnamed.length > 0) {
     const shown = unnamed.slice(0, 5).join(', ') + (unnamed.length > 5 ? ', ...' : '');
-    warnings.push(`${unnamed.length} button(s) or link(s) have no text, label, id or test id, so they use CSS that may break when the page changes: ${shown}. Add an aria-label or a data-testid.`);
+    warnings.push(`${unnamed.length} button(s) or link(s) have no text, label, id or test id, so they use CSS that may break when the page changes: ${shown}. Add an aria-label or a test id.`);
   }
 
   return entries;
+}
+
+// An element with its locator, before it gets its final name
+interface Draft {
+  idx: number;
+  el: ElementInfo;
+  locator: Locator;
+  // Locator without the position, if it matches several elements
+  preferred?: Locator;
+  name: string;
+}
+
+function describeSaved(name: string, included: boolean, locator: Locator, el: ElementInfo): SavedElement {
+  const optional = {
+    type: el.type, id: el.id, nameAttribute: el.name, testId: el.dataTestId, href: getAttr(el.node, 'href'),
+    submits: isSubmitButton(el) && closestForm(el) !== undefined,
+  };
+  return { name, included, locator, tag: el.tag, ...Object.fromEntries(Object.entries(optional).filter(([, value]) => value)) };
+}
+
+/** Finds the elements of the earlier version again, the surest signs first. */
+function matchPrevious(drafts: Draft[], saved: SavedElement[]): Map<Draft, SavedElement> {
+  const found = new Map<Draft, SavedElement>();
+  const rest = new Set(saved);
+
+  // A table that has just one row now still gets a locator with the row as a parameter
+  drafts.forEach((draft) => {
+    if (draft.locator.row) return;
+    const rows = [rowOf(draft.el), ...cardsOf(draft.el)].filter((row) => row !== undefined);
+    const row = rows.find(({ role, selector }) => saved.some(({ locator }) =>
+      locator.row && locator.row.role === role && locator.row.selector === selector && isSameTarget(locator, draft.locator)
+    ));
+    const described = row && describeOneOf([row]);
+    if (described) draft.locator = { ...draft.locator, scope: undefined, nth: undefined, row: described };
+  });
+
+  const matchBy = (getKey: (locator: Locator, el: SavedElement, name: string) => unknown) => {
+    const group = <T>(items: Iterable<T>, describe: (item: T) => unknown) => {
+      const groups = new Map<string, T[]>();
+      for (const item of items) {
+        const key = describe(item);
+        if (key) groups.set(JSON.stringify(key), [...(groups.get(JSON.stringify(key)) ?? []), item]);
+      }
+      return groups;
+    };
+    const savedGroups = group(rest, (el) => getKey(el.locator, el, el.name));
+    const draftGroups = group(drafts.filter((draft) => !found.has(draft)), (draft) =>
+      getKey(draft.locator, describeSaved('', true, draft.locator, draft.el), draft.name + (draft.locator.row ? 'InRow' : ''))
+    );
+    draftGroups.forEach((matches, key) => {
+      const candidates = savedGroups.get(key);
+      // Several equal elements cannot be told apart by this sign
+      if (matches.length !== 1 || candidates?.length !== 1 || !matches[0].locator.row !== !candidates[0].locator.row) return;
+      found.set(matches[0], candidates[0]);
+      rest.delete(candidates[0]);
+    });
+  };
+
+  const target = ({ method, role, value, row, frames }: Locator) => [method, role, value, row?.role ?? row?.selector, frames ?? []];
+  matchBy((locator) => [...target(locator), locator.scope, locator.nth, locator.within]);
+  matchBy((_, { testId, tag }) => testId && [testId, tag]);
+  matchBy((_, { id, tag }) => id && [id, tag]);
+  matchBy((locator) => target(locator));
+  matchBy((_, { nameAttribute, tag, type }) => nameAttribute && [nameAttribute, tag, type]);
+  matchBy((_, { href }) => href && href !== '#' && [href]);
+  matchBy((_, { tag, type }, name) => [name, tag, type]);
+  // Often there is only one button that submits, whatever its text is
+  matchBy((locator, { submits }) => !locator.row && submits);
+  return found;
+}
+
+function isSameTarget(a: Locator, b: Locator): boolean {
+  return a.method === b.method && a.role === b.role && a.value === b.value;
+}
+
+function compare(previous: SavedPage, entries: LocatorEntry[], language: Language): Changes {
+  const included = entries.filter((entry) => entry.included);
+  const known = new Set(entries.map((entry) => entry.previous));
+  const changes: Changes = { unchanged: 0, changed: [], added: [], removed: [] };
+  included.forEach(({ base, locator, previous: saved }) => {
+    const code = renderLocator(locator, language);
+    const from = saved?.included ? renderLocator(saved.locator, language) : undefined;
+    if (from === undefined) changes.added.push({ name: base, code });
+    else if (from !== code) changes.changed.push({ name: base, from, to: code });
+    else changes.unchanged++;
+  });
+  changes.removed = previous.elements
+    .filter((el) => el.included && !known.has(el))
+    .map(({ name, locator }) => ({ name, code: renderLocator(locator, language) }));
+  return changes;
 }
 
 // Name that the user chose for an element
@@ -498,24 +731,53 @@ function checkName(name: string, language: Language): string {
   return base;
 }
 
-function isReserved(base: string, language: Language): boolean {
-  const reserved = language === 'python' ? PYTHON_RESERVED_MEMBERS : RESERVED_MEMBERS;
-  return reserved.has(memberNames(base, language)[0]);
+// Role of a control without a role attribute that is found by its label. Buttons and links are handled earlier.
+function getNativeRole({ node, tag, type }: ElementInfo): string | undefined {
+  if (tag === 'textarea') return 'textbox';
+  if (tag === 'select') return getAttr(node, 'multiple') !== undefined || Number(getAttr(node, 'size')) > 1 ? 'listbox' : 'combobox';
+  if (tag !== 'input') return undefined;
+  if (getAttr(node, 'list') !== undefined) return 'combobox';
+  switch (type) {
+    case undefined: case 'text': case 'email': case 'tel': case 'url': return 'textbox';
+    case 'checkbox': case 'radio': return type;
+    case 'number': return 'spinbutton';
+    case 'range': return 'slider';
+    case 'search': return 'searchbox';
+    default: return undefined;
+  }
 }
 
-function generateLocatorName(
-  el: ElementInfo, idx: number, suffix: string, usedNames: Set<string>, counters: Map<string, number>, language: Language
-): string {
-  // The first attribute that yields a usable identifier wins
+// What the user would call the element, used to filter the list and in names
+function getKind(el: ElementInfo): string {
+  if (el.role === 'tab' || el.role === 'switch') return el.role;
+  if (el.role?.startsWith('menuitem')) return 'menu item';
+  if (el.role === 'checkbox' || el.type === 'checkbox') return 'checkbox';
+  if (el.role === 'radio' || el.type === 'radio') return 'radio';
+  if (el.role === 'button' || el.role === 'link') return el.role;
+  return el.tag === 'select' || el.role === 'combobox' ? 'select' : 'input';
+}
+
+function getElementName(el: ElementInfo, idx: number, naming: StyleSettings['naming']): string {
+  // The first attribute that yields a usable identifier wins, preferably one that does not start with a number
   const name = el.type === 'radio' && el.name && el.value ? `${el.name} ${el.value}` : el.name;
-  const sources = [el.dataTestId, el.id, name, el.placeholder, el.text.slice(0, 25), el.label?.text];
-  let base = (sources.map((source) => camelCase(source)).find((name) => name) || `element${idx}`) + suffix;
+  // The text of a select box is its value
+  const text = el.role === 'combobox' ? undefined : el.text.slice(0, 25);
+  const host = shadowRootOf(el.node)?.parentNode as Element | undefined;
+  const testId = el.style.testIdAttribute ?? DEFAULT_TEST_ID;
+  const sources = host
+    // Ids in a web component are the same in all of its instances
+    ? [el.dataTestId, getAttr(host, testId), stableId(host), getStableAttr(host, 'name'), el.label?.name, text, el.placeholder, name, el.id]
+    : [el.dataTestId, el.id, name, el.placeholder, text, el.label?.name];
+  const names = sources.map((source) => camelCase(source)).filter(Boolean);
+  if (names.length === 0) names.push(...[camelCase(getAttr(el.node, 'title'))].filter(Boolean));
+  const base = names.find((name) => !/^_\d/.test(name)) ?? names[0] ?? `element${idx}`;
+  if (naming !== 'typed') return base;
+  const suffix = camelCase(getKind(el)).replace(/^./, (c) => c.toUpperCase());
+  return base.toLowerCase().endsWith(suffix.toLowerCase()) ? base : base + suffix;
+}
 
-  if (isReserved(base, language)) {
-    base += 'Element';
-  }
-
-  // Ensure uniqueness
+function makeUnique(name: string, usedNames: Set<string>, counters: Map<string, number>, language: Language): string {
+  const base = isReserved(name, language) ? `${name}Element` : name;
   const stem = base.replace(/\d+$/, '');
   let finalBase = base;
   while (memberNames(finalBase, language).some((member) => usedNames.has(member))) {
@@ -528,19 +790,15 @@ function generateLocatorName(
   return finalBase;
 }
 
-// Class members that an element adds: a getter and a locator function, or a single Python property
-export function memberNames(base: string, language: Language): string[] {
-  return language === 'python' ? [snakeCase(base)] : [base, `${base}Locator`];
-}
-
 // Picks the first candidate that matches only this element, or the preferred one if none does
-function generateLocator(el: ElementInfo): { locator: Locator; matches: ElementInfo[] } | null {
+function generateLocator(el: ElementInfo): { locator: Locator; matches: ElementInfo[] } {
   const options = getOptions(el);
   const unique = options.find(({ matches }) => matches.length === 1);
-  if (isUnnamedControl(el)) {
-    return unique ?? { locator: { method: 'locator', value: buildCssPath(el.node, el.index) }, matches: [el] };
+  if (unique) return unique;
+  if (options.length === 0 || isUnnamedControl(el)) {
+    return { locator: { method: 'locator', value: buildCssPath(el.node, el.index, el.root) }, matches: [el] };
   }
-  return unique ?? options[0] ?? null;
+  return options[0];
 }
 
 // Possible locators of an element with the elements that each of them matches when the page opens, or at any time
@@ -573,48 +831,86 @@ function getLandmarkSelectors(el: Element): string[] {
   return [selector, ...names.map((name) => `${selector}[${name}=${cssString(getAttr(el, name)!)}]`)];
 }
 
-function getRowRole(el: Element): 'row' | 'listitem' | undefined {
-  const role = getAttr(el, 'role') ?? { tr: 'row', li: 'listitem' }[el.tagName];
-  return role === 'row' || role === 'listitem' ? role : undefined;
+function getRowRole(el: Element): 'row' | 'listitem' | 'article' | undefined {
+  const role = getAttr(el, 'role') ?? { tr: 'row', li: 'listitem', article: 'article' }[el.tagName];
+  return role === 'row' || role === 'listitem' || role === 'article' ? role : undefined;
 }
 
-function* ancestors(el: Element): Generator<Element> {
-  let node = el.parentNode;
-  while (node && isElement(node)) {
-    yield node;
-    node = node.parentNode;
+// Class names that usually stand for one of several equal parts, e.g. "product-card"
+const CARD_CLASS = /^(?!.*(?:\d|__))(?:[a-z]+[-_])*(?:card|item|row|product|tile|entry|result|post|panel|box)$/i;
+
+// CSS selectors that may find an element together with others of its kind
+function getCardSelectors(el: Element, testIdAttribute = DEFAULT_TEST_ID): string[] {
+  const testId = getAttr(el, testIdAttribute);
+  const classes = (getAttr(el, 'class') ?? '').split(/\s+/).filter((name) => CARD_CLASS.test(name));
+  return [...(testId ? [`[${testIdAttribute}=${cssString(testId)}]`] : []), ...classes.map((name) => `.${name}`)];
+}
+
+// One of several equal parts of the page around an element
+interface Row {
+  node: Element;
+  role?: 'row' | 'listitem' | 'article';
+  selector?: string;
+}
+
+// The only table row, list item or article around an element
+function rowOf({ node }: ElementInfo): Row | undefined {
+  const rows = [...ancestors(node)].filter(getRowRole);
+  return rows.length === 1 ? { node: rows[0], role: getRowRole(rows[0]) } : undefined;
+}
+
+// Parts around the element, such as cards, for which the page has no role
+function* cardsOf(el: ElementInfo): Generator<Row> {
+  for (const node of ancestors(el.node)) {
+    if (node === el.root) return;
+    for (const selector of getCardSelectors(node, el.style.testIdAttribute)) yield { node, selector };
   }
 }
 
-// The only table row or list item around an element
-function rowOf({ node }: ElementInfo): Element | undefined {
-  const rows = [...ancestors(node)].filter(getRowRole);
-  return rows.length === 1 ? rows[0] : undefined;
-}
-
-// Finds the matches that are in table rows or list items like the element, if each of them has its own
-function findInRows(el: ElementInfo, matches: ElementInfo[]): ElementInfo[] {
+/**
+ * Finds the matches that are in rows or cards like the element, if each of them has its own, and a text that tells
+ * one of the rows apart from the others.
+ */
+function findInRows(el: ElementInfo, matches: ElementInfo[]): { members: ElementInfo[]; row?: Locator['row'] } {
+  // The menus of the rows can be closed, but then they are all closed
+  if (el.hidden && matches.some((match) => !match.hidden)) return { members: [] };
   const row = rowOf(el);
-  if (!row || el.hidden) return [];
-  const members = matches.filter((match) => {
-    const other = rowOf(match);
-    return other && getRowRole(other) === getRowRole(row);
-  });
-  return members.length > 1 && new Set(members.map(rowOf)).size === members.length ? members : [];
+  let members: ElementInfo[] = [];
+  if (row) {
+    members = matches.filter((match) => rowOf(match)?.role === row.role);
+    const rows = members.map((member) => rowOf(member)!);
+    const described = describeRow(rows);
+    if (described) return { members, row: described };
+    if (new Set(rows.map(({ node }) => node)).size !== rows.length) members = [];
+  }
+  for (const { selector } of cardsOf(el)) {
+    const cards = matches.flatMap((member) => {
+      const around = [...cardsOf(member)].filter((card) => card.selector === selector);
+      return around.length === 1 ? [{ member, card: around[0] }] : [];
+    });
+    const inCards = cards.map(({ member }) => member);
+    if (cards.length < 2 || !inCards.includes(el)) continue;
+    const described = describeRow(cards.map(({ card }) => card));
+    if (described) return { members: inCards, row: described };
+    if (members.length < 2) members = inCards;
+  }
+  return { members: members.length > 1 ? members : [] };
 }
 
-// Finds a text that tells one of the rows apart from all others, or undefined if they have the same texts
-function describeRow(members: ElementInfo[]): Locator['row'] {
-  const role = getRowRole(rowOf(members[0])!)!;
-  const allRows = members[0].index.get('row')!.values.get(role)!
-    .map(({ node }) => ({ node, text: getText(node).toLowerCase() }));
-  for (const member of members) {
-    const row = rowOf(member)!;
-    const text = [...walk(row)]
-      .filter((node) => node.nodeName === '#text')
-      .map((node) => getText(node))
-      .find((value) => value && !allRows.some((other) => other.node !== row && other.text.includes(value.toLowerCase())));
-    if (text) return { role, text };
+// Finds a text that is in only one of the rows, or undefined if they are not different rows or have the same texts
+function describeRow(rows: Row[]): Locator['row'] {
+  if (rows.length < 2 || new Set(rows.map(({ node }) => node)).size !== rows.length) return undefined;
+  return describeOneOf(rows);
+}
+
+function describeOneOf(rows: Row[]): Locator['row'] {
+  const texts = rows.map(({ node }) => getText(node).toLowerCase());
+  for (const [i, { node, role, selector }] of rows.entries()) {
+    const text = [...walk(node)]
+      .filter((child) => child.nodeName === '#text')
+      .map((child) => getText(child))
+      .find((value) => value && !texts.some((other, j) => j !== i && other.includes(value.toLowerCase())));
+    if (text) return role ? { role, text } : { selector: selector!, text };
   }
   return undefined;
 }
@@ -626,15 +922,16 @@ function findScope(el: ElementInfo): Locator | undefined {
 
   for (const ancestor of ancestors(el.node)) {
     const id = stableId(ancestor);
-    const testId = getAttr(ancestor, 'data-testid');
+    const testIdAttribute = el.style.testIdAttribute ?? DEFAULT_TEST_ID;
+    const testId = getAttr(ancestor, testIdAttribute);
     let scope: string | undefined;
-    if (testId && isOnly('getByTestId:', testId)) scope = `[data-testid=${cssString(testId)}]`;
+    if (testId && isOnly('getByTestId:', testId)) scope = `[${testIdAttribute}=${cssString(testId)}]`;
     else if (id && isOnly('locator:', idSelector(id))) scope = idSelector(id);
     else scope = getLandmarkSelectors(ancestor).find((selector) => isOnly('landmark', selector));
     if (!scope) continue;
 
     const found = options.find(({ matches }) =>
-      matches.every((match) => match === el || ![...ancestors(match.node)].includes(ancestor))
+      matches.every((match) => match === el || !contains(ancestor, match.node))
     );
     if (found) return { ...found.locator, scope };
   }
@@ -647,23 +944,24 @@ function isUnnamedControl(el: ElementInfo): boolean {
     && !(el.dataTestId || el.label || el.text || el.placeholder || el.id || el.name);
 }
 
-// Position of an element below the closest ancestor with a unique id, or else below the body
-function buildCssPath(el: Element, index: LocatorIndex): string {
+// Position of an element below the closest ancestor with a unique id, or else below the root of the class or the body
+function buildCssPath(el: Element, index: LocatorIndex, root?: Element): string {
   const path: string[] = [];
   let node = el;
-  while (node.tagName !== 'body') {
+  while (node !== root && node.tagName !== 'body') {
     const id = stableId(node);
     if (id && index.get('locator:')?.values.get(idSelector(id))?.length === 1) {
       path.unshift(idSelector(id));
       return path.join(' > ');
     }
+    // Elements of a shadow root are counted without the other content of its host
     const parent = node.parentNode as Element;
     const sameTag = parent.childNodes.filter((child) => child.nodeName === node.nodeName);
     const position = sameTag.length > 1 ? `:nth-of-type(${sameTag.indexOf(node) + 1})` : '';
     path.unshift(node.tagName.replace(/[^\w-]/g, '\\$&') + position);
-    node = parent;
+    node = parentElement(node)!;
   }
-  return ['body', ...path].join(' > ');
+  return [root ? ':scope' : 'body', ...path].join(' > ');
 }
 
 function idSelector(id: string): string {
@@ -671,25 +969,27 @@ function idSelector(id: string): string {
 }
 
 // Possible locators in order of preference; the least reliable ones only if nothing else fits, unless "all" is set
-function getCandidates(el: ElementInfo, all = false): { kind: string; indexedValue: string; locator: Locator }[] {
-  const candidates: { kind: string; indexedValue: string; locator: Locator }[] = [];
+function getCandidates(el: ElementInfo, all = false): Candidate[] {
+  const candidates: Candidate[] = [];
   const add = (locator: Locator, indexedValue = locator.value) =>
     candidates.push({ kind: `${locator.method}:${locator.role ?? ''}`, indexedValue, locator });
 
-  // 1. Try data-testid first
+  // 1. Try the test id first
   if (el.dataTestId) {
     add({ method: 'getByTestId', value: el.dataTestId });
   }
 
   // 2. Try labels
-  if (el.label) {
+  if (el.label?.text) {
     add({ method: 'getByLabel', value: el.label.text }, el.label.fullText);
   }
 
   // 3. Try semantic roles
-  const accessibleName = el.label?.text ?? el.text;
-  if (el.role && NAMED_ROLES.has(el.role) && accessibleName) {
-    add({ method: 'getByRole', role: el.role, value: accessibleName });
+  const role = el.role ?? getNativeRole(el);
+  const accessibleName = el.label?.name ?? (NAMED_ROLES.has(role ?? '') ? el.text : '');
+  // Controls with aria-hidden are displayed, but have no role
+  if (role && accessibleName && (el.hidden || !el.roleHidden)) {
+    add({ method: 'getByRole', role, value: accessibleName });
   }
 
   // 4. Try placeholder
@@ -698,8 +998,8 @@ function getCandidates(el: ElementInfo, all = false): { kind: string; indexedVal
   }
 
   // 5. Try text content
-  if ((all || candidates.length === 0) && el.text) {
-    add({ method: 'getByText', value: el.text });
+  if ((all || candidates.length === 0) && el.ownText) {
+    add({ method: 'getByText', value: el.ownText });
   }
 
   // 6. Fallback: use ID or name
@@ -725,213 +1025,15 @@ function getCandidates(el: ElementInfo, all = false): { kind: string; indexedVal
     add({ method: 'locator', value: el.type ? `${el.tag}[type=${cssString(el.type)}]` : 'input:not([type])' });
   }
 
+  const { prefer } = el.style;
+  if (prefer?.length) {
+    const rank = ({ locator }: Candidate) => (prefer.indexOf(getStrategy(locator)) + 1) || prefer.length + 1;
+    candidates.sort((a, b) => rank(a) - rank(b));
+  }
   return candidates;
 }
 
-export function renderLocator(locator: Locator, language: Language): string {
-  const steps = (locator.frames ?? []).map((frame) => renderCall('frameLocator', frame, {}, language));
-  if (locator.scope) {
-    steps.push(renderCall('locator', locator.scope, {}, language));
-  }
-  if (locator.row) {
-    // The text of the row is a parameter of the generated member
-    steps.push(language === 'python'
-      ? `get_by_role("${locator.row.role}").filter(has_text=row_text)`
-      : `getByRole('${locator.row.role}').filter({ hasText: rowText })`);
-  }
-  steps.push(renderCall(locator.method, locator.value, locator, language));
-  if (locator.nth !== undefined) {
-    steps.push(`nth(${locator.nth})`);
-  }
-  return steps.join('.');
+function getStrategy({ method }: Locator): Strategy {
+  return method === 'locator' ? 'css' : (method.replace('getBy', '').replace(/^./, (c) => c.toLowerCase()) as Strategy);
 }
 
-function renderCall(method: string, text: string, { role, exact }: Pick<Locator, 'role' | 'exact'>, language: Language): string {
-  const value = quote(text, language);
-  if (language === 'python') {
-    const args = role ? `"${role}", name=${value}` : value;
-    return `${snakeCase(method)}(${args}${exact ? ', exact=True' : ''})`;
-  }
-
-  const options = [role && `name: ${value}`, exact && 'exact: true'].filter(Boolean).join(', ');
-  const args = [role ? `'${role}'` : value, options && `{ ${options} }`].filter(Boolean).join(', ');
-  return `${method}(${args})`;
-}
-
-function generateMethods(locators: Locators, forms: Form[], language: Language, pageUrl: string = EXAMPLE_URL): string[] {
-  const formMethods = buildFormMethods(forms, language);
-  if (language === 'python') {
-    return [
-      `    def goto(self, url=${quote(pageUrl, language)}):`,
-      `        self.page.goto(url)`,
-      ``,
-      ...formMethods,
-      ...generatePythonMethods(),
-    ];
-  }
-
-  const methods: string[] = [];
-  const locatorCount = Object.keys(locators).length;
-  // Add warning for very large page objects
-  if (locatorCount > 100) {
-    methods.push(
-      `  // Note: This Page Object has ${locatorCount} locators. Consider splitting into multiple classes.`,
-      ``
-    );
-  }
-  methods.push(
-    `  async goto(url = ${quote(pageUrl, language)}) {`,
-    `    await this.page.goto(url);`,
-    `  }`,
-    ``
-  );
-
-  // Only generate individual getters for small-medium page objects
-  if (locatorCount <= 100) {
-    Object.entries(locators).filter(([, locator]) => !locator.row).forEach(([name]) => {
-      const getterName = name.replace(/Locator$/, '');
-      methods.push(`  get ${getterName}() {`, `    return this.${name}();`, `  }`, ``);
-    });
-  }
-
-  methods.push(...formMethods, ...generateScriptMethods(language));
-  return methods;
-}
-
-// Common action methods of TypeScript and JavaScript classes, which differ only in the type annotations
-function generateScriptMethods(language: Language): string[] {
-  const target = language === 'typescript' ? 'locatorFn: () => any' : 'locatorFn';
-  const value = language === 'typescript' ? 'value: string' : 'value';
-  const method = (name: string, args: string, body: string) => [`  async ${name}(${args}) {`, `    ${body}`, `  }`, ``];
-  return [
-    ...method('click', target, 'await locatorFn().click();'),
-    ...method('fill', `${target}, ${value}`, 'await locatorFn().fill(value);'),
-    ...method('select', `${target}, ${value}`, 'await locatorFn().selectOption(value);'),
-    ...method('getText', target, 'return await locatorFn().textContent();'),
-    ...method('isVisible', target, 'return await locatorFn().isVisible();'),
-    ...method('isChecked', target, 'return await locatorFn().isChecked();'),
-    ...method('check', target, 'await locatorFn().check();'),
-    ...method('uncheck', target, 'await locatorFn().uncheck();'),
-  ].slice(0, -1);
-}
-
-function generatePythonMethods(): string[] {
-  // Elements are properties returning a Locator, so helpers take the Locator itself
-  const method = (name: string, args: string, body: string) => [`    def ${name}(self, ${args}):`, `        ${body}`, ``];
-  return [
-    ...method('click', 'locator', 'locator.click()'),
-    ...method('fill', 'locator, value', 'locator.fill(value)'),
-    ...method('select', 'locator, value', 'locator.select_option(value)'),
-    ...method('get_text', 'locator', 'return locator.text_content()'),
-    ...method('is_visible', 'locator', 'return locator.is_visible()'),
-    ...method('is_checked', 'locator', 'return locator.is_checked()'),
-    ...method('check', 'locator', 'locator.check()'),
-    ...method('uncheck', 'locator', 'locator.uncheck()'),
-  ].slice(0, -1);
-}
-
-function buildClass(className: string, locators: Locators, methods: string[], language: Language = 'typescript'): string {
-  if (language === 'python') return buildPythonClass(className, locators, methods);
-  if (language === 'javascript') return buildJavaScriptClass(className, locators, methods);
-  return buildTypeScriptClass(className, locators, methods);
-}
-
-function buildTypeScriptClass(className: string, locators: Locators, methods: string[]): string {
-  let code = `import { Page } from '@playwright/test';\n\nexport class ${className} {\n  constructor(private page: Page) {}\n\n`;
-
-  const locatorLines = Object.entries(locators).map(
-    ([name, locator]) => `  ${name} = (${locator.row ? 'rowText: string | RegExp' : ''}) => this.page.${renderLocator(locator, 'typescript')};`
-  );
-  code += locatorLines.join('\n');
-  code += '\n\n';
-  code += methods.join('\n');
-  code += '\n}';
-
-  return code;
-}
-
-function buildJavaScriptClass(className: string, locators: Locators, methods: string[]): string {
-  let code = `class ${className} {\n  constructor(page) {\n    this.page = page;\n  }\n\n`;
-
-  const locatorLines = Object.entries(locators).map(
-    ([name, locator]) => `  ${name} = (${locator.row ? 'rowText' : ''}) => this.page.${renderLocator(locator, 'javascript')};`
-  );
-  code += locatorLines.join('\n');
-  code += '\n\n';
-  code += methods.join('\n');
-  code += `\n}\n\nmodule.exports = ${className};`;
-
-  return code;
-}
-
-function buildPythonClass(className: string, locators: Locators, methods: string[]): string {
-  let code = `from playwright.sync_api import Page\n\nclass ${className}:\n    def __init__(self, page: Page):\n        self.page = page\n\n`;
-
-  const locatorLines = Object.entries(locators).map(([name, locator]) => {
-    const definition = locator.row
-      ? `    def ${pythonCase(name)}(self, row_text):`
-      : `    @property\n    def ${pythonCase(name)}(self):`;
-    return `${definition}\n        return self.page.${renderLocator(locator, 'python')}`;
-  });
-  code += locatorLines.join('\n\n');
-  code += '\n\n';
-  code += methods.join('\n');
-
-  return code;
-}
-
-export function pythonCase(str: string): string {
-  return snakeCase(str.replace(/Locator$/, ''));
-}
-
-export function snakeCase(str: string): string {
-  return str
-    .replace(/([A-Z])/g, '_$1')
-    .toLowerCase()
-    .replace(/^_(?=[a-z])/, '');
-}
-
-// File name of the class, avoiding modules that cannot be imported (e.g. "import.py")
-export function pythonModuleName(className: string): string {
-  const name = snakeCase(className);
-  return PYTHON_KEYWORDS.has(name) ? `${name}_page` : name;
-}
-
-function buildFileName(className: string, language: Language): string {
-  if (language === 'python') return `${pythonModuleName(className)}.py`;
-  return `${className}.${language === 'javascript' ? 'js' : 'ts'}`;
-}
-
-export function camelCase(str: string | undefined): string {
-  if (!str) return '';
-  return str
-    .replace(/([a-z\d])([A-Z])/g, '$1 $2')
-    .toLowerCase()
-    .replace(/[\u0400-\u04ff]/g, (c) => CYRILLIC_TO_LATIN[c] ?? ' ')
-    .replace(/[ßæœøłđ]/g, (c) => SPECIAL_LATIN[c])
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .split(/[^a-z0-9]+/)
-    .filter(Boolean)
-    .map((word, i) => (i === 0 ? word : word[0].toUpperCase() + word.slice(1)))
-    .join('')
-    .replace(/^[0-9]/, (c) => '_' + c);
-}
-
-function cssString(str: string): string {
-  return `"${str.replace(/["\\]/g, '\\$&').replace(/\n/g, '\\a ')}"`;
-}
-
-// Text as a string literal of the language
-export function quote(str: string, language: Language): string {
-  return language === 'python' ? JSON.stringify(str) : `'${escapeString(str)}'`;
-}
-
-function escapeString(str: string): string {
-  return str
-    .replace(/\\/g, '\\\\')
-    .replace(/'/g, "\\'")
-    .replace(/\n/g, '\\n')
-    .replace(/\r/g, '\\r')
-    .replace(/\t/g, '\\t');
-}

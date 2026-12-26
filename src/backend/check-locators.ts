@@ -1,52 +1,40 @@
 import { parse, serialize } from 'parse5';
-import { chromium, type Browser, type FrameLocator, type LaunchOptions, type Locator as PlaywrightLocator, type Page } from 'playwright';
+import type { Browser, FrameLocator, Locator as PlaywrightLocator, Page } from 'playwright';
 import type { GeneratedLocator, Locator, LocatorCheck } from '../shared/types.js';
-import { getAttr, isElement, STATE_ATTRIBUTE, walk } from './generator.js';
+import { launchBrowser } from './browser.js';
+import { cssString } from './code.js';
+import { getAttr, isElement, walkWithTemplates } from './dom.js';
+import { DEFAULT_TEST_ID, STATE_ATTRIBUTE } from './generator.js';
 
-const LAUNCH_TIMEOUT_MS = 10_000;
 const CHECK_TIMEOUT_MS = 15_000;
-
-export class BrowserUnavailableError extends Error {}
+// Finding elements by role takes longer the more of them the page has
+const CHECK_TIMEOUT_PER_LOCATOR_MS = 50;
 
 /** Counts the elements that each locator matches when the HTML is opened in Chromium, without scripts or network. */
-export async function checkLocators(html: string, locators: GeneratedLocator[]): Promise<LocatorCheck[]> {
+export async function checkLocators(
+  html: string, locators: GeneratedLocator[], testIdAttribute = DEFAULT_TEST_ID
+): Promise<LocatorCheck[]> {
   const browser = await launchBrowser();
   let timer: NodeJS.Timeout | undefined;
+  const limit = CHECK_TIMEOUT_MS + CHECK_TIMEOUT_PER_LOCATOR_MS * locators.length;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(
-      () => reject(new Error(`Checking took longer than ${CHECK_TIMEOUT_MS / 1000} seconds. Try a smaller HTML snippet.`)),
-      CHECK_TIMEOUT_MS
+      () => reject(new Error(`Checking took longer than ${Math.round(limit / 1000)} seconds. Leave out elements that you do not need.`)),
+      limit
     );
   });
 
   try {
-    return await Promise.race([countMatches(browser, html, locators), timeout]);
+    return await Promise.race([countMatches(browser, html, locators, testIdAttribute), timeout]);
   } finally {
     clearTimeout(timer);
     await browser.close();
   }
 }
 
-export async function launchBrowser(options: LaunchOptions = {}): Promise<Browser> {
-  try {
-    return await chromium.launch({ timeout: LAUNCH_TIMEOUT_MS, ...options });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    if (message.includes("Executable doesn't exist")) {
-      throw new BrowserUnavailableError(
-        'Chromium is not installed. Run "npx playwright install chromium" in the project folder and try again.'
-      );
-    }
-    if (message.includes('missing dependencies')) {
-      throw new BrowserUnavailableError(
-        'Chromium needs additional system libraries. Run "npx playwright install --with-deps chromium" in the project folder and try again.'
-      );
-    }
-    throw error;
-  }
-}
-
-async function countMatches(browser: Browser, html: string, locators: GeneratedLocator[]): Promise<LocatorCheck[]> {
+async function countMatches(
+  browser: Browser, html: string, locators: GeneratedLocator[], testIdAttribute: string
+): Promise<LocatorCheck[]> {
   const context = await browser.newContext({ javaScriptEnabled: false, offline: true });
   const page = await context.newPage();
   await page.route('**/*', (route) => route.abort('aborted'));
@@ -56,7 +44,7 @@ async function countMatches(browser: Browser, html: string, locators: GeneratedL
     locators.map(async ({ name, code, locator, hidden }) => ({
       name,
       code,
-      count: await toPlaywright(page, locator, hidden).count(),
+      count: await toPlaywright(page, locator, testIdAttribute, hidden).count(),
       ...(hidden && { hidden }),
     }))
   );
@@ -65,7 +53,7 @@ async function countMatches(browser: Browser, html: string, locators: GeneratedL
 // Disabling JavaScript would turn on redirects and <noscript> content that the page with scripts does not have
 function prepareHtml(html: string): string {
   const document = parse(html);
-  for (const node of walk(document)) {
+  for (const node of walkWithTemplates(document)) {
     if (!isElement(node)) continue;
     if (node.tagName === 'noscript') node.childNodes = [];
     // The stylesheets that hide these elements are not loaded here
@@ -78,18 +66,25 @@ function prepareHtml(html: string): string {
 }
 
 function toPlaywright(
-  page: Page, { method, value, role, exact, nth, frames = [], scope, row }: Locator, includeHidden?: boolean
+  page: Page, { method, value, role, exact, nth, within, frames = [], scope, row }: Locator, testIdAttribute: string,
+  includeHidden?: boolean
 ): PlaywrightLocator {
-  let root: Page | FrameLocator | PlaywrightLocator = page;
+  let root: Page | FrameLocator | PlaywrightLocator = within ? page.locator(within) : page;
   for (const frame of frames) root = root.frameLocator(frame);
   if (scope) root = root.locator(scope);
-  if (row) root = root.getByRole(row.role, { includeHidden }).filter({ hasText: row.text });
+  if (row) {
+    const rows: PlaywrightLocator = row.role ? root.getByRole(row.role, { includeHidden }) : root.locator(row.selector);
+    root = rows.filter({ hasText: row.text });
+  }
 
   let locator: PlaywrightLocator;
   if (method === 'getByRole') {
     locator = root.getByRole(role as Parameters<Page['getByRole']>[0], { name: value, exact, includeHidden });
-  } else if (method === 'getByTestId' || method === 'locator') {
-    locator = root[method](value);
+  } else if (method === 'getByTestId') {
+    // The attribute of getByTestId is a global setting of Playwright, but every class can have its own
+    locator = root.locator(`[${testIdAttribute}=${cssString(value)}]`);
+  } else if (method === 'locator') {
+    locator = root.locator(value);
   } else {
     locator = root[method](value, { exact });
   }

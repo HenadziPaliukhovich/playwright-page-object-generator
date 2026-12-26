@@ -1,6 +1,8 @@
-import type { Language } from '../shared/types.js';
+import type { Language, PageSettings } from '../shared/types.js';
 import { closestForm, isSubmitButton, type Form, type FormField } from './forms.js';
-import { EXAMPLE_URL, getAttr, getText, isElement, pythonCase, pythonModuleName, quote, snakeCase, walk, type ElementInfo, type Locators } from './generator.js';
+import { EXAMPLE_URL, pythonCase, pythonModuleName, quote, snakeCase } from './code.js';
+import { getAttr, getText, isElement, walk } from './dom.js';
+import type { ElementInfo, Locators } from './generator.js';
 
 const MAX_VISIBLE_CHECKS = 5;
 
@@ -35,7 +37,8 @@ interface ExampleTest {
 }
 
 export function buildExampleTest(
-  className: string, locators: Locators, forms: Form[], language: Language, pageUrl: string | undefined
+  className: string, locators: Locators, forms: Form[], language: Language, pageUrl: string | undefined,
+  settings: PageSettings = {}
 ): string {
   const tests = buildTests(locators, forms, language === 'python' ? pythonWriter : scriptWriter(`page${className}`));
   const note = pageUrl ? [] : [`Replace '${EXAMPLE_URL}' in the goto method of ${className} with your actual page URL`];
@@ -49,10 +52,15 @@ export function buildExampleTest(
       ``,
       ...note.map((text) => `# ${text}`),
       ``,
+      ...pythonContextFixture(settings),
       `@pytest.fixture`,
-      `def page_obj(page: Page) -> ${className}:`,
+      `def page_obj(page: Page${settings.testIdAttribute ? ', playwright' : ''}) -> ${className}:`,
+      ...(settings.testIdAttribute
+        ? [`    playwright.selectors.set_test_id_attribute(${quote(settings.testIdAttribute, language)})`]
+        : []),
       `    page_obj = ${className}(page)`,
       `    page_obj.goto()`,
+      ...(settings.click ?? []).map((selector) => `    page.locator(${quote(selector, language)}).first.click()`),
       `    return page_obj`,
       ...tests.flatMap(({ title, lines }) => [
         ``,
@@ -67,8 +75,8 @@ export function buildExampleTest(
   const isTypeScript = language === 'typescript';
   return [
     isTypeScript
-      ? `import { test, expect } from '@playwright/test';`
-      : `const { test, expect } = require('@playwright/test');`,
+      ? `import { ${settings.device ? 'devices, ' : ''}test, expect } from '@playwright/test';`
+      : `const { ${settings.device ? 'devices, ' : ''}test, expect } = require('@playwright/test');`,
     isTypeScript
       ? `import { ${className} } from '../pages/${className}';`
       : `const ${className} = require('../pages/${className}');`,
@@ -76,12 +84,14 @@ export function buildExampleTest(
     `// Test file example for ${className}`,
     ...note.map((text) => `// ${text}`),
     ``,
+    ...scriptContextOptions(settings),
     `test.describe('${className}', () => {`,
     `  let page${className}${isTypeScript ? `: ${className}` : ''};`,
     ``,
     `  test.beforeEach(async ({ page }) => {`,
     `    page${className} = new ${className}(page);`,
     `    await page${className}.goto();`,
+    ...(settings.click ?? []).map((selector) => `    await page.locator(${quote(selector, language)}).first().click();`),
     `  });`,
     ...tests.flatMap(({ title, lines }) => [
       ``,
@@ -91,6 +101,41 @@ export function buildExampleTest(
     ]),
     `});`,
   ].join('\n');
+}
+
+// The tests open the page in the same way as the generator did
+function scriptContextOptions({ device, viewport, ignoreHTTPSErrors, storageState, testIdAttribute }: PageSettings): string[] {
+  const [width, height] = viewport?.split('x') ?? [];
+  const options = [
+    // The device would bring its own browser, which may not be installed
+    ...(device ? [`...devices[${quote(device, 'typescript')}],`, `browserName: 'chromium',`] : []),
+    ...(viewport ? [`viewport: { width: ${width}, height: ${height} },`] : []),
+    ...(ignoreHTTPSErrors ? [`ignoreHTTPSErrors: true,`] : []),
+    ...(storageState ? [`storageState: ${quote(storageState, 'typescript')},`] : []),
+    ...(testIdAttribute ? [`testIdAttribute: ${quote(testIdAttribute, 'typescript')},`] : []),
+  ];
+  return options.length > 0 ? [`test.use({`, ...options.map((line) => `  ${line}`), `});`, ``] : [];
+}
+
+function pythonContextFixture({ device, viewport, ignoreHTTPSErrors, storageState }: PageSettings): string[] {
+  const [width, height] = viewport?.split('x') ?? [];
+  const options = [
+    ...(device ? [`**{k: v for k, v in playwright.devices[${quote(device, 'python')}].items() if k != "default_browser_type"},`] : []),
+    ...(viewport ? [`"viewport": {"width": ${width}, "height": ${height}},`] : []),
+    ...(ignoreHTTPSErrors ? [`"ignore_https_errors": True,`] : []),
+    ...(storageState ? [`"storage_state": ${quote(storageState, 'python')},`] : []),
+  ];
+  if (options.length === 0) return [];
+  return [
+    `@pytest.fixture(scope="module")`,
+    `def browser_context_args(browser_context_args${device ? ', playwright' : ''}):`,
+    `    return {`,
+    `        **browser_context_args,`,
+    ...options.map((line) => `        ${line}`),
+    `    }`,
+    ``,
+    ``,
+  ];
 }
 
 function scriptWriter(page: string): Writer {
@@ -243,6 +288,8 @@ function getSampleValue(el: ElementInfo): Value | undefined {
     return options.find(Boolean);
   }
   if (el.tag !== 'textarea' && (el.tag !== 'input' || el.type === 'file')) return undefined;
+  // Text is not a valid value for a list of suggestions or a date picker, and its popup covers the next field
+  if (el.role === 'combobox' || getAttr(el.node, 'aria-haspopup') !== undefined) return undefined;
 
   const type = (el.tag === 'input' && el.type) || '';
   const value = (type in SAMPLE_VALUES && getAttr(el.node, 'min')) || SAMPLE_VALUES[type] || 'test value';

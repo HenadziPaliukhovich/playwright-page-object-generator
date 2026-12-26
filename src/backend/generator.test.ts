@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
+import type { Language, PageSettings } from '../shared/types.js';
 import { generatePageObject } from './generator.js';
 
 const LOGIN_FORM = `
@@ -435,6 +436,112 @@ describe('options', () => {
     expect(typescript.code).toContain(`goto(url = 'http://localhost:3000/it\\'s?q="x"')`);
     expect(python.code).toContain(`goto(self, url="http://localhost:3000/it's?q=\\"x\\"")`);
     expect(typescript.code + typescript.exampleTest).not.toContain('example.com');
+  });
+});
+
+describe('settings', () => {
+  const generate = (html: string, settings: PageSettings, language: Language = 'typescript') =>
+    generatePageObject(html, 'SamplePage', language, { settings });
+  const codes = (html: string, settings: PageSettings = {}) => generate(html, settings).locators.map(({ code }) => code);
+
+  it('uses another test id attribute, also in the tests', () => {
+    const html = '<button data-qa="go">Go</button><section data-qa="box"><button>Edit</button></section><button>Edit</button>';
+    const typescript = generate(html, { testIdAttribute: 'data-qa' });
+
+    expect(typescript.locators.map(({ code }) => code)).toEqual([
+      `getByTestId('go')`, `locator('[data-qa="box"]').getByRole('button', { name: 'Edit' })`, `getByRole('button', { name: 'Edit' }).nth(1)`,
+    ]);
+    expect(typescript.exampleTest).toContain(`testIdAttribute: 'data-qa',`);
+    expect(typeCheck('SamplePage', typescript.code, typescript.exampleTest)).toEqual([]);
+    expect(generate(html, { testIdAttribute: 'data-qa' }, 'python').exampleTest).toContain('set_test_id_attribute("data-qa")');
+    expect(generate(html, {}).warnings.join()).toContain('The page has data-qa attributes');
+  });
+
+  it('prefers the kinds of locators that the user wants', () => {
+    const html = '<label>Mail <input id="mail" type="email" placeholder="you@x" data-testid="m"></label>';
+
+    expect(codes(html)).toEqual([`getByTestId('m')`]);
+    expect(codes(html, { prefer: ['role'] })).toEqual([`getByRole('textbox', { name: 'Mail' })`]);
+    expect(codes(html, { prefer: ['css', 'role'] })).toEqual([`locator('#mail')`]);
+    expect(codes(html, { prefer: ['placeholder'] })).toEqual([`getByPlaceholder('you@x')`]);
+  });
+
+  it('adds the kind of element to the names', () => {
+    const { elements } = generate(
+      '<button>Save</button><button id="ok-button">OK</button><a href="/">Home</a><input name="mail"><select name="size"></select><div role="tab">All</div>',
+      { naming: 'typed' }
+    );
+
+    expect(elements.map(({ name }) => name)).toEqual(['saveButton', 'okButton', 'homeLink', 'mailInput', 'sizeSelect', 'allTab']);
+  });
+
+  it('limits the class to a part of the page', () => {
+    const html = '<button>Save</button><dialog open><button>Save</button><p><button><svg></svg></button></p></dialog>';
+
+    expect(codes(html, { within: 'dialog' })).toEqual([
+      `locator('dialog').getByRole('button', { name: 'Save' })`, `locator('dialog').locator(':scope > p > button')`,
+    ]);
+    expect(() => generate(html, { within: '#missing' })).toThrow('"#missing" matches nothing');
+  });
+
+  it('suggests classes for the parts that pages share', () => {
+    const { parts } = generate(`
+      <header><nav><a href="/a">A</a><a href="/b">B</a></nav></header><main><nav><a href="/1">1</a><a href="/2">2</a></nav></main>
+      <nav aria-label="Side menu"><a href="/c">C</a><a href="/d">D</a></nav><footer><a href="/e">E</a></footer>`, {});
+
+    expect(parts).toEqual([
+      { name: 'HeaderComponent', selector: 'header', count: 2 },
+      { name: 'SideMenuNavComponent', selector: 'nav[aria-label="Side menu"]', count: 2 },
+    ]);
+  });
+
+  it('opens the page in the example test as it was loaded', () => {
+    const settings: PageSettings = {
+      device: 'iPhone 15', viewport: '390x800', ignoreHTTPSErrors: true, storageState: '.auth/shop.json', click: ['text=Open'],
+    };
+    const typescript = generate('<button>Open</button>', settings);
+    const python = generate('<button>Open</button>', settings, 'python');
+
+    for (const text of [`...devices['iPhone 15'],`, 'width: 390, height: 800', 'ignoreHTTPSErrors: true', `storageState: '.auth/shop.json'`, `locator('text=Open')`]) {
+      expect(typescript.exampleTest).toContain(text);
+    }
+    expect(typeCheck('SamplePage', typescript.code, typescript.exampleTest)).toEqual([]);
+    expect(runPython('SamplePage', python.code, python.exampleTest)).toHaveProperty('open');
+    expect(python.exampleTest).toContain('"storage_state": ".auth/shop.json",');
+  });
+});
+
+describe('web components and cards', () => {
+  const locatorsOf = (html: string) => generatePageObject(html, 'SamplePage').locators.map(({ name, code }) => [name, code]);
+
+  it('finds controls in open shadow roots, with names from the page', () => {
+    expect(locatorsOf(`
+      <x-button><template shadowrootmode="open"><button part="base"><slot></slot></button></template>Send</x-button>
+      <x-input id="mail"><template shadowrootmode="open"><label for="input"><slot name="label">?</slot></label><input id="input"></template><b slot="label">E-mail</b></x-input>
+      <x-input><template shadowrootmode="open"><label for="input">City</label><input id="input"></template></x-input>
+      <x-closed><template shadowrootmode="closed"><button>Closed</button></template></x-closed>`)).toEqual([
+      ['sendLocator', `getByRole('button', { name: 'Send' })`],
+      ['mailLocator', `getByRole('textbox', { name: 'E-mail' })`],
+      ['cityLocator', `getByLabel('City')`],
+    ]);
+  });
+
+  it('takes the text of a card as a parameter', () => {
+    const card = (name: string) => `<div class="col-4 product-card"><h3>${name}</h3><button>Add to cart</button></div>`;
+
+    expect(locatorsOf(`<div class="card">${card('Boot')}${card('Boots')}</div>`)).toEqual([
+      ['addToCartInRowLocator', `locator('.product-card').filter({ hasText: rowText }).getByRole('button', { name: 'Add to cart' })`],
+    ]);
+    expect(locatorsOf(card('Boot').repeat(2))).toEqual([
+      ['addToCartLocator', `getByRole('button', { name: 'Add to cart' }).nth(0)`],
+      ['addToCart1Locator', `getByRole('button', { name: 'Add to cart' }).nth(1)`],
+    ]);
+  });
+
+  it('separates the parts of a name like the browser', () => {
+    expect(locatorsOf('<a href="/1"><div>Boot</div><div>$20</div></a><a href="/2"><span>In</span><b>side</b></a>')).toEqual([
+      ['boot20Locator', `getByRole('link', { name: 'Boot $20' })`], ['insideLocator', `getByRole('link', { name: 'Inside' })`],
+    ]);
   });
 });
 

@@ -1,5 +1,7 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import http, { type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -18,7 +20,7 @@ afterEach(() => {
 });
 
 function run(args: string[], input = '') {
-  const env = { ...process.env, INIT_CWD: dir };
+  const env: NodeJS.ProcessEnv = { ...process.env, INIT_CWD: dir, npm_package_name: 'playwright-page-object-generator' };
   return spawnSync(process.execPath, ['--import', 'tsx', 'src/cli.ts', ...args], { input, env, encoding: 'utf8' });
 }
 
@@ -91,6 +93,70 @@ describe('generate command', () => {
   });
 
   it('shows the usage', () => {
-    expect(run(['--help']).stdout).toContain('Usage: npm run generate');
+    expect(run(['--help']).stdout).toContain('Usage: playwright-page-object-generator [command]');
+    expect(run(['generate', '--help']).stdout).toContain('--name <ClassName>');
+  });
+});
+
+describe('commands for projects', () => {
+  let server: Server;
+  let html: string;
+  let url: string;
+
+  beforeEach(async () => {
+    html = '<form><label>Email <input id="email"></label><button>Go</button></form><a href="/help">Help</a>';
+    server = http.createServer((_, res) => res.writeHead(200, { 'content-type': 'text/html' }).end(html)).listen(0, '127.0.0.1');
+    await new Promise((resolve) => server.once('listening', resolve));
+    url = `http://localhost:${(server.address() as AddressInfo).port}/`;
+  });
+
+  afterEach(() => {
+    server.close();
+  });
+
+  // The server is in this process, so it must not be blocked
+  const start = (...args: string[]) =>
+    new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve) => {
+      const env = { ...process.env, INIT_CWD: dir, npm_package_name: 'playwright-page-object-generator' };
+      const child = spawn(process.execPath, ['--import', 'tsx', 'src/cli.ts', ...args], { env });
+      const output = { stdout: '', stderr: '' };
+      child.stdout.on('data', (data) => (output.stdout += data));
+      child.stderr.on('data', (data) => (output.stderr += data));
+      child.on('close', (status) => resolve({ status, ...output }));
+    });
+
+  it('create, check and update a class', async () => {
+    expect((await start('generate', url, '--allow-local', '--name', 'LoginPage', '--project', '.', '--names', 'typed')).status).toBe(0);
+    expect(read('pages/LoginPage.ts')).toContain('emailInputLocator');
+    expect(await start('check')).toMatchObject({ status: 0, stdout: expect.stringContaining('LoginPage: 3 work') });
+
+    html = html.replace('Email', 'E-mail');
+    const check = await start('check', 'pages/LoginPage.ts');
+    expect(check.status).toBe(1);
+    expect(check.stdout).toMatch(/NOT FOUND: emailInputLocator pages\/LoginPage.ts:\d+ getByLabel\('Email'\)/);
+    expect(JSON.parse((await start('check', '--json')).stdout)).toMatchObject({ broken: 1, pages: [{ name: 'LoginPage' }] });
+
+    const before = read('pages/LoginPage.ts');
+    expect((await start('update', '--dry-run')).stdout).toContain(`~ emailInput: getByLabel('Email') → getByLabel('E-mail')`);
+    expect(read('pages/LoginPage.ts')).toBe(before);
+    expect((await start('update')).status).toBe(0);
+    expect((await start('check')).status).toBe(0);
+  });
+
+  it('tell a page that cannot be checked from a broken locator', async () => {
+    expect(await start('check')).toMatchObject({ status: 2, stderr: expect.stringContaining('no page objects') });
+    expect(await start('update')).toMatchObject({ status: 1, stderr: expect.stringContaining('no page objects') });
+    await start('generate', url, '--allow-local', '--name', 'LoginPage', '--project', '.');
+    server.close();
+    server.closeAllConnections();
+    expect(await start('check')).toMatchObject({ status: 2, stdout: expect.stringContaining('could not be checked') });
+    expect((await start('update')).status).toBe(1);
+  });
+
+  it('create a configuration file once', async () => {
+    expect((await start('init')).status).toBe(0);
+    expect(JSON.parse(read('page-objects.config.json')).pages).toHaveLength(2);
+    expect((await start('init')).stderr).toContain('already exists');
+    expect((await start('tidy')).stderr).toContain('Unknown command "tidy"');
   });
 });
