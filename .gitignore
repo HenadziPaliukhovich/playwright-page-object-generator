@@ -45,6 +45,8 @@ Thumbs.db
 
 # Test coverage
 coverage/
+test-results/
+playwright-report/
 .nyc_output/
 
 # Local documentation (not published)

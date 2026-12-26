@@ -18,7 +18,7 @@ export function Help() {
         <div className="help-content">
           <h2>What is this app?</h2>
           <p>
-            This tool converts HTML code into <strong>Playwright Page Object classes</strong>.
+            This tool turns a web page into <strong>Playwright Page Object classes</strong>.
             Page Objects are a way to organize test code by grouping related elements and actions together.
           </p>
 
@@ -31,13 +31,13 @@ export function Help() {
 
           <h3>How to use it (2 options):</h3>
 
-          <h4>Option A: Paste URL (Easiest! 🚀)</h4>
+          <h4>Option A: Load the page by its address (Easiest! 🚀)</h4>
           <div className="steps">
             <div className="step">
               <div className="step-number">1</div>
               <div>
                 <strong>Paste Website URL</strong>
-                <p>Copy the link to your website and paste it in the URL field.</p>
+                <p>Copy the link to your page and paste it in the Page Address field.</p>
                 <p className="example">Example: https://example.com/login</p>
               </div>
             </div>
@@ -46,8 +46,11 @@ export function Help() {
               <div className="step-number">2</div>
               <div>
                 <strong>Click "Fetch"</strong>
-                <p>The app downloads HTML from your website automatically!</p>
-                <p className="example">Public pages only. For localhost or intranet pages, use Option B.</p>
+                <p>The app opens the page in Chromium, waits for its scripts and reads the elements, also in iframes.</p>
+                <p className="example">
+                  For an application on your computer, tick "Allow pages on this computer (localhost)". For pages that
+                  need a login or are in an internal network, use Option B.
+                </p>
               </div>
             </div>
 
@@ -66,9 +69,9 @@ export function Help() {
             <div className="step">
               <div className="step-number">1</div>
               <div>
-                <strong>Copy HTML from Inspector</strong>
-                <p>Open browser DevTools (F12), find HTML, and copy it.</p>
-                <p className="example">Right-click element → Inspect → Copy outer HTML</p>
+                <strong>Copy the HTML from your browser</strong>
+                <p>Open the page, log in or open the dialog that you need, then open DevTools (F12).</p>
+                <p className="example">Elements tab → right-click &lt;html&gt; or the part you need → Copy → Copy outerHTML</p>
               </div>
             </div>
 
@@ -77,7 +80,7 @@ export function Help() {
               <div>
                 <strong>Paste & Generate</strong>
                 <p>Paste HTML in the text box and click Generate.</p>
-                <p className="example">Works the same as fetching from URL!</p>
+                <p className="example">Enter the page address as well: the example test opens it.</p>
               </div>
             </div>
           </div>
@@ -90,24 +93,38 @@ export function Help() {
             </li>
             <li>
               <strong>Helper Methods:</strong> Functions to interact with elements
-              (click, fill, select, getText, etc.)
+              (click, fill, select, getText, etc.), <code>goto()</code> to open the page, and <code>fillForm()</code> and{' '}
+              <code>submitForm()</code> for forms
             </li>
             <li>
-              <strong>Example Test:</strong> Shows how to use the generated class
+              <strong>Rows:</strong> A button that repeats in every table row or list item becomes one locator that takes
+              the text of the row: <code>deleteInRowLocator('Anna')</code>
+            </li>
+            <li>
+              <strong>Example Test:</strong> Opens your page, checks elements and fills the first form without submitting it
             </li>
           </ul>
 
+          <h3>Choose the elements and run the tests:</h3>
+          <p>
+            In the <strong>Elements</strong> tab, leave out what you don't need and rename the rest. Then click{' '}
+            <strong>Download project (.zip)</strong> and follow the <strong>Setup Guide</strong> tab: install, run, done.
+          </p>
+
           <h3>Check the locators:</h3>
           <p>
-            <strong>Check Locators</strong> opens the HTML you pasted in Chromium and counts the elements that each
+            <strong>Check Locators</strong> opens the HTML on the left in Chromium and counts the elements that each
             locator matches: 1 is right, 0 or several means the locator needs a fix. Scripts and network requests are
             turned off and your live website is not visited, so also run your tests against the real page.
           </p>
           <p>Chromium has to be installed once: <code>npx playwright install chromium</code></p>
 
           <h3>Use it from the command line:</h3>
-          <pre>npm run generate -- page.html --name LoginPage --lang python --out pages</pre>
-          <p>Without a file, the HTML is read from stdin. Existing files are kept unless you add <code>--force</code>.</p>
+          <pre>npm run generate -- https://example.com/login --name LoginPage --project my-tests</pre>
+          <p>
+            It also reads HTML files and stdin. Existing files are kept unless you add <code>--force</code>.
+            All options: <code>npm run generate -- --help</code>
+          </p>
 
           <h3>Example Workflow:</h3>
           <div className="example-box">
@@ -122,14 +139,17 @@ export function Help() {
   emailLocator = () => this.page.getByPlaceholder('user@example.com');
   signInLocator = () => this.page.getByRole('button', { name: 'Sign In' });
 
-  async fill(locatorFn, value) { ... }
+  async goto() { ... }
+  async fillForm({ email }) { ... }
+  async submitForm() { ... }
   async click(locatorFn) { ... }
 }`}</pre>
 
             <p><strong>Use in Test:</strong></p>
             <pre>{`const loginPage = new LoginPage(page);
-await loginPage.fill(loginPage.emailLocator, 'test@example.com');
-await loginPage.click(loginPage.signInLocator);`}</pre>
+await loginPage.goto();
+await loginPage.fillForm({ email: 'test@example.com' });
+await loginPage.submitForm();`}</pre>
           </div>
 
           <h3>Tips for Best Results:</h3>
@@ -159,11 +179,15 @@ await loginPage.click(loginPage.signInLocator);`}</pre>
               </tr>
               <tr>
                 <td><strong>No locators generated</strong></td>
-                <td>Make sure your HTML has buttons, inputs, or links</td>
+                <td>Make sure the page has buttons, inputs, or links. Controls in shadow DOM (web components) are not included.</td>
               </tr>
               <tr>
                 <td><strong>Locator ends with nth()</strong></td>
                 <td>Several elements look the same. Add a data-testid to get a stable locator.</td>
+              </tr>
+              <tr>
+                <td><strong>"Hidden at first"</strong></td>
+                <td>The element is in a closed menu or dialog. Open that first in your test. Dialogs that the page creates only when they open are missing: copy the HTML while the dialog is open.</td>
               </tr>
               <tr>
                 <td><strong>Button or link without a name</strong></td>
@@ -175,7 +199,7 @@ await loginPage.click(loginPage.signInLocator);`}</pre>
               </tr>
               <tr>
                 <td><strong>Request timed out</strong></td>
-                <td>Your HTML is too large. Try with a smaller snippet.</td>
+                <td>The page is slow or the HTML is too large. Try with a smaller snippet.</td>
               </tr>
               <tr>
                 <td><strong>Code looks incomplete</strong></td>

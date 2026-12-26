@@ -93,6 +93,18 @@ describe('checkLocators', () => {
     expect(checks.filter((check) => check.count !== 1)).toEqual([]);
   });
 
+  it('confirms the locators of rows, frames and elements that are hidden at first', async () => {
+    const checks = await checkGenerated(`
+      <table><tr><td>Ann</td><td><button>Edit</button></td></tr><tr><td>Bob</td><td><button>Edit</button></td></tr></table>
+      <iframe title="Card" srcdoc="<button>Pay</button>"></iframe>
+      <dialog id="d"><button>Edit</button></dialog><p data-pog-state="hidden"><button>Save</button></p><button>Save</button>`);
+
+    expect(checks.map(({ name, count, hidden }) => [name, count, hidden])).toEqual([
+      ['editInRowLocator', 1, undefined], ['payLocator', 1, undefined], ['editLocator', 1, true],
+      ['saveLocator', 1, true], ['save1Locator', 1, undefined],
+    ]);
+  });
+
   it('explains how to install a missing browser', () => {
     const script = `import { checkLocators } from './src/backend/check-locators.ts';
       checkLocators('<p>', []).catch((error) => console.log(error.constructor.name, error.message));`;

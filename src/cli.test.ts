@@ -53,8 +53,28 @@ describe('generate command', () => {
     expect(read('LoginPage.ts')).toContain('signInLocator');
   });
 
+  it('adds the class and the example test to a project and keeps its configuration', () => {
+    const args = ['page.html', '--project', 'e2e', '--page-url', 'http://localhost:3000/login', '--name'];
+    expect(run([...args, 'LoginPage']).status).toBe(0);
+    expect(read('e2e/pages/LoginPage.ts')).toContain('http://localhost:3000/login');
+    expect(read('e2e/tests/LoginPage.spec.ts')).toContain(`from '../pages/LoginPage'`);
+    expect(read('e2e/package.json')).toContain('@playwright/test');
+
+    writeFileSync(path.join(dir, 'e2e/package.json'), 'mine');
+    expect(run([...args, 'HomePage', '--force']).status).toBe(0);
+    expect(read('e2e/pages/HomePage.ts')).toContain('class HomePage');
+    expect(read('e2e/package.json')).toBe('mine');
+
+    const refused = run([...args, 'LoginPage']);
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toContain('already exists. Use --force');
+  });
+
   it.each([
     [['page.html'], '--name is required'],
+    [['http://127.0.0.1:1/', '--name', 'LoginPage'], 'not allowed'],
+    [['page.html', '--name', 'LoginPage', '--page-url', 'localhost'], 'must start with http'],
+    [['page.html', '--name', 'LoginPage', '--out', 'a', '--project', 'b'], 'either --out or --project'],
     [['page.html', '--name', '../Evil'], 'must start with a capital letter'],
     [['page.html', '--name', 'Page'], 'reserved keyword'],
     [['page.html', '--name', 'LoginPage', '--lang', 'ruby'], 'not supported'],

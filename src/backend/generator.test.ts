@@ -65,7 +65,7 @@ tree = ast.parse(code)
 defined = [n.name for n in tree.body[-1].body]
 assert len(defined) == len(set(defined)), "duplicate members"
 sys.modules["playwright"] = types.ModuleType("playwright")
-api = sys.modules["playwright.async_api"] = types.ModuleType("playwright.async_api")
+api = sys.modules["playwright.sync_api"] = types.ModuleType("playwright.sync_api")
 api.Page = object
 class Recorder:
     def __init__(self, calls): self.calls = calls
@@ -119,9 +119,10 @@ describe('generated output', () => {
   it('passes Python locators, not callables, to the helper methods', () => {
     const { code, exampleTest } = generatePageObject(LOGIN_FORM, 'LoginPage', 'python');
 
-    expect(code).toContain('async def click(self, locator):\n        await locator.click()');
+    expect(code).toContain('def click(self, locator):\n        locator.click()');
     expect(exampleTest).toContain('from pages.login_page import LoginPage');
-    expect(exampleTest).toMatch(/page_obj\.is_visible\(page_obj\.(email|sign_in)\)/);
+    expect(exampleTest).toMatch(/page_obj\.fill_form\(\n        email="user@example.com",/);
+    expect(exampleTest).toMatch(/expect\(page_obj\.(email|sign_in)\)\.to_be_visible\(\)/);
   });
 
   it('is valid when nothing was found', () => {
@@ -287,6 +288,153 @@ describe('icon-only buttons and links', () => {
     expect(typescript.warnings[0]).toContain('4 button(s) or link(s)');
     expect(typescript.warnings[0]).toContain('element0Locator, element1Locator');
     expect(python.warnings[0]).toContain('element0, element1');
+  });
+});
+
+describe('repeated and hidden elements', () => {
+  const locatorsOf = (html: string) => generatePageObject(html, 'SamplePage').locators.map(({ code }) => code);
+
+  it('takes the text of the row as a parameter for controls that repeat in every row', () => {
+    const rows = ['Ann', 'Anna', 'Bob'].map((name) => `<tr><td>${name}</td><td><button>Edit</button></td></tr>`).join('');
+    const typescript = generatePageObject(`<table>${rows}</table>`, 'UsersPage');
+    const javascript = generatePageObject(`<table>${rows}</table>`, 'UsersPage', 'javascript');
+    const python = generatePageObject(`<table>${rows}</table>`, 'UsersPage', 'python');
+
+    expect(typescript).toMatchObject({ elementCount: 3, locatorsGenerated: 1, warnings: [] });
+    expect(typescript.code).toContain(
+      `editInRowLocator = (rowText: string | RegExp) => this.page.getByRole('row').filter({ hasText: rowText }).getByRole('button', { name: 'Edit' });`
+    );
+    // "Ann" is also part of "Anna"
+    expect(typescript.exampleTest).toContain(`editInRowLocator('Anna')).toBeVisible()`);
+    expect(typeCheck('UsersPage', typescript.code, typescript.exampleTest)).toEqual([]);
+    expect(loadJavaScript(javascript.code).editInRowLocator('Bob').toString()).toContain('{"hasText":"Bob"}');
+    expect(python.code).toContain('def edit_in_row(self, row_text):\n        return self.page.get_by_role("row").filter(has_text=row_text)');
+  });
+
+  it('keeps positions for rows that have the same text', () => {
+    expect(locatorsOf('<ul><li><button>Go</button></li><li><button>Go</button></li></ul>')).toEqual([
+      `getByRole('button', { name: 'Go' }).nth(0)`,
+      `getByRole('button', { name: 'Go' }).nth(1)`,
+    ]);
+  });
+
+  it('searches in the closest part of the page that tells equal elements apart', () => {
+    expect(locatorsOf(`
+      <header><button>Save</button></header>
+      <div id="list"><button>Save</button></div>
+      <div role="dialog" aria-label="Rename"><button>Save</button></div>
+      <div role="dialog" aria-label="Move"><button>Save</button></div>`)).toEqual([
+      `locator('header').getByRole('button', { name: 'Save' })`,
+      `locator('#list').getByRole('button', { name: 'Save' })`,
+      `locator('[role="dialog"][aria-label="Rename"]').getByRole('button', { name: 'Save' })`,
+      `locator('[role="dialog"][aria-label="Move"]').getByRole('button', { name: 'Save' })`,
+    ]);
+  });
+
+  it('does not count hidden elements for the position of visible ones', () => {
+    const { locators, exampleTest } = generatePageObject(
+      '<div hidden><button>Save</button></div><button>Save</button><dialog><button>OK</button></dialog>', 'SamplePage'
+    );
+
+    expect(locators.map(({ code, hidden }) => [code, hidden])).toEqual([
+      [`getByRole('button', { name: 'Save' }).nth(0)`, true],
+      [`getByRole('button', { name: 'Save' })`, undefined],
+      [`getByRole('button', { name: 'OK' })`, true],
+    ]);
+    expect(exampleTest).toContain('save1Locator()).toBeVisible()');
+    expect(exampleTest).not.toContain('okLocator');
+  });
+
+  it('ignores ids that change on every page load', () => {
+    expect(locatorsOf('<label for=":r1:">City</label><input id=":r1:"><input id="mui-12" name="zip">')).toEqual([
+      `getByLabel('City')`,
+      `locator('[name="zip"]')`,
+    ]);
+  });
+
+  it('finds elements in frames', () => {
+    const html = `<input name="a"><iframe title="Card" srcdoc="<input name='a'><iframe id='deep' srcdoc='<button>Pay</button>'></iframe>"></iframe>`;
+
+    expect(locatorsOf(html)).toEqual([
+      `locator('[name="a"]')`,
+      `frameLocator('iframe[title="Card"]').locator('[name="a"]')`,
+      `frameLocator('iframe[title="Card"]').frameLocator('#deep').getByRole('button', { name: 'Pay' })`,
+    ]);
+    expect(generatePageObject(html, 'SamplePage', 'python').code).toContain(
+      `self.page.frame_locator("iframe[title=\\"Card\\"]").locator("[name=\\"a\\"]")`
+    );
+  });
+});
+
+describe('form methods', () => {
+  const FORMS = `
+    <form id="login"><input name="user"><input type="checkbox" name="stay"><button>Go</button></form>
+    <form name="orderForm">
+      <input type="radio" name="plan" value="free"><input type="radio" name="plan" value="pro">
+      <select name="size"><option value="">-</option><option value="L">Large</option></select>
+      <input type="file" name="photo"><input name="fixed" readonly><button>Cancel</button><button>Order</button>
+    </form>`;
+
+  it('fills and submits every form', () => {
+    const { typescript, javascript, python } = generateAndCheck(FORMS);
+
+    for (const { code } of [typescript, javascript]) {
+      expect(code).toContain('if (data.stay !== undefined) await this.stayLocator().setChecked(data.stay);');
+      expect(code).toContain('if (data.planPro) await this.planProLocator().check();');
+      expect(code).toContain('if (data.size !== undefined) await this.sizeLocator().selectOption(data.size);');
+      expect(code).toContain('if (data.photo !== undefined) await this.photoLocator().setInputFiles(data.photo);');
+      expect(code).toContain('async submitLoginForm() {\n    await this.goLocator().click();');
+      expect(code).toContain('async submitOrderForm() {\n    await this.orderLocator().click();');
+      expect(code).not.toContain('data.fixed');
+    }
+    expect(python.code).toContain('def fill_login_form(self, *, user=None, stay=None):');
+    expect(python.code).toContain('def submit_order_form(self):\n        self.order.click()');
+  });
+
+  it('are not submitted by the example test', () => {
+    const { typescript } = generateAndCheck('<form action="/logout"><button>Log out</button></form><button type="button">Menu</button>');
+
+    expect(typescript.exampleTest).toContain('click(pageSamplePage.menuLocator)');
+    expect(typescript.exampleTest).not.toContain('click(pageSamplePage.logOutLocator)');
+  });
+
+  it('does not collide with elements of the same name', () => {
+    const { typescript, python } = generateAndCheck('<form id="fill-form"><input id="fill-form"><button id="submitForm">Go</button></form>');
+
+    expect(typescript.code).toContain('async fillForm2(data');
+    expect(python.code).toContain('def submit_form2(self)');
+  });
+});
+
+describe('options', () => {
+  const HTML = '<button>One</button><button>Two</button><button>Three</button>';
+
+  it('renames and excludes elements', () => {
+    const { code, exampleTest, elements, locatorsGenerated } =
+      generatePageObject(HTML, 'SamplePage', 'typescript', { names: { 1: 'second' }, exclude: [0] });
+
+    expect(locatorsGenerated).toBe(2);
+    expect(code).toContain(`secondLocator = () => this.page.getByRole('button', { name: 'Two' });`);
+    expect(code + exampleTest).not.toContain('oneLocator');
+    expect(elements.map(({ id, name, included }) => [id, name, included])).toEqual([
+      [0, 'one', false], [1, 'second', true], [2, 'three', true],
+    ]);
+  });
+
+  it.each([
+    ['two words', 'cannot be used as a name'], ['', 'cannot be used as a name'], ['click', 'reserved'], ['three', 'used by two elements'],
+  ])('rejects the name "%s"', (name, message) => {
+    expect(() => generatePageObject(HTML, 'SamplePage', 'typescript', { names: { 0: name } })).toThrow(message);
+  });
+
+  it('opens the address of the page in the example test', () => {
+    const pageUrl = `http://localhost:3000/it's?q="x"`;
+    const typescript = generatePageObject(HTML, 'SamplePage', 'typescript', { pageUrl });
+    const python = generatePageObject(HTML, 'SamplePage', 'python', { pageUrl });
+
+    expect(typescript.code).toContain(`goto(url = 'http://localhost:3000/it\\'s?q="x"')`);
+    expect(python.code).toContain(`goto(self, url="http://localhost:3000/it's?q=\\"x\\"")`);
+    expect(typescript.code + typescript.exampleTest).not.toContain('example.com');
   });
 });
 

@@ -1,4 +1,4 @@
-import { defineConfig } from 'vite'
+import { defineConfig } from 'vitest/config'
 import react from '@vitejs/plugin-react'
 
 export default defineConfig({
@@ -7,7 +7,7 @@ export default defineConfig({
     port: 5173,
     proxy: {
       '/api': {
-        target: 'http://127.0.0.1:3001',
+        target: `http://127.0.0.1:${process.env.PORT ?? 3001}`,
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/api/, ''),
       },
@@ -16,5 +16,9 @@ export default defineConfig({
   build: {
     outDir: 'dist/frontend',
     sourcemap: false,
+  },
+  test: {
+    include: ['src/**/*.test.ts'],
+    testTimeout: 30_000,
   },
 })

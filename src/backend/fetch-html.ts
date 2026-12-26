@@ -48,9 +48,16 @@ export function isPublicAddress(address: string): boolean {
   }
 }
 
-type AddressCheck = (address: string) => boolean;
+export type AddressCheck = (address: string) => boolean;
 
-const notAllowed = () => new Error('This address is not allowed. Only public websites can be fetched.');
+/** Also accepts this computer, for users who test an application that they run locally. */
+export function isPublicOrLoopback(address: string): boolean {
+  return isPublicAddress(address) || address === '::1' || (isIP(address) === 4 && address.startsWith('127.'));
+}
+
+const notAllowed = () => new Error(
+  'This address is not allowed. Only public websites can be loaded, and pages on this computer if you allow localhost.'
+);
 
 export function parseUrl(url: string | URL, base?: URL, isAllowed: AddressCheck = isPublicAddress): URL {
   let parsed: URL;
