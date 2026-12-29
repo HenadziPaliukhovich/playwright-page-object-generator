@@ -408,6 +408,19 @@ describe('repeated and hidden elements', () => {
 });
 
 describe('form methods', () => {
+  it('leaves the checkboxes of table rows out of the example test, because filters can hide the rows', () => {
+    const row = (name: string) => `<tr><td><input type="checkbox" aria-label="Select ${name}"></td><td>${name}</td></tr>`;
+    const table = `<table><tbody>${row('Laptop')}${row('Tablet')}</tbody></table>`;
+    const testOf = (html: string) => generatePageObject(html, 'SamplePage').exampleTest;
+
+    const { code, exampleTest } = generatePageObject(`<label>Category <select><option>Phones</option></select></label>${table}`, 'SamplePage');
+    expect(code).toContain('selectLaptop?: boolean;');
+    expect(exampleTest).toContain(`category: 'Phones',`);
+    expect(exampleTest).not.toContain('selectLaptop: true');
+    // Without other fields there is nothing that could hide them
+    expect(testOf(table)).toContain('selectLaptop: true');
+  });
+
   const FORMS = `
     <form id="login"><input name="user"><input type="checkbox" name="stay"><button>Go</button></form>
     <form name="orderForm">
