@@ -14,6 +14,9 @@
 - Addresses with values of one session are not used in classes or in `.page-objects/`.
 - Closing the login window ends its browser.
 - `generate --project` does not replace the description of a class in another language.
+- The example test does not select table rows that the filters of the page have hidden.
+- JavaScript classes are not added to a project with ES modules, where they cannot be loaded.
+- Clearer messages for a second `init`, an address without `https://`, and a class without an address.
 
 ## 1.0.0
 

@@ -116,7 +116,7 @@ npx playwright-page-object-generator check
 
 ### Your own code is safe
 
-`update` replaces what is between `#region Generated` and `#endregion`. It recognises elements that changed their text or position, so they keep their names. It stops with a message, and writes nothing to that class, if you edited the generated part or if most elements are gone, for example because the page shows an error. It also names generated methods that are gone or have another name now, and the tests that still use them.
+`update` replaces what is between `#region Generated` and `#endregion`. It recognises elements that changed their text or position by a test id, id, name or link address, and the only submit button of a page, so they keep their names. Other elements with a new text count as new ones. It stops with a message, and writes nothing to that class, if you edited the generated part or if most elements are gone, for example because the page shows an error. It also names generated methods that are gone or have another name now, and the tests that still use them.
 
 What the generator knows about each class is in `.page-objects/`. Commit this folder.
 
@@ -162,7 +162,7 @@ npx playwright-page-object-generator login https://example.com/login
 
 Log in in the window that opens, then press Enter in the terminal. In the web app, use **Log in…** instead. Cookies and local storage are saved in `.auth/`, readable only by you and ignored by Git. Your password is not saved. Anyone who has this file is logged in as you, so do not share it.
 
-If the site uses HTTP basic authentication, set `PAGE_OBJECTS_HTTP_USER` and `PAGE_OBJECTS_HTTP_PASSWORD`.
+If the site uses HTTP basic authentication, set `PAGE_OBJECTS_HTTP_USER` and `PAGE_OBJECTS_HTTP_PASSWORD`. Your tests do not read these variables: set `httpCredentials` in the Playwright configuration for them.
 
 ### In CI
 
@@ -208,6 +208,7 @@ The container runs as user 1001, which must be able to write to the folder. If y
 ## Limits
 
 - Closed shadow roots cannot be read.
+- JavaScript classes are made for CommonJS. In a project with `"type": "module"`, generate TypeScript: Playwright runs it in JavaScript projects as well.
 - Logins that a site keeps only in `sessionStorage` cannot be saved. Paste the HTML instead.
 - `check` takes about 8 seconds for a page with 1000 controls and over a minute for one with 5000. Leave out elements that you do not need, or use `within`.
 - `check` only sees the page after it has opened, plus your `click` steps. It reports elements that need more steps as missing. Skip those with `page-objects-ignore`.
