@@ -99,6 +99,24 @@ export async function readSource(dir: string, name: string, language: Language):
   return existsSync(file) ? readFile(file, 'utf8') : undefined;
 }
 
+/** Refuses to add a JavaScript class where Node.js cannot load it. Classes that are already there stay as they are. */
+export async function checkModuleType(dir: string, name: string, language: Language): Promise<void> {
+  if (language !== 'javascript' || existsSync(path.join(dir, pageFile(name, language)))) return;
+  // The closest package.json counts
+  const file = ['pages/package.json', 'package.json'].map((file) => path.join(dir, file)).find((file) => existsSync(file));
+  let type: unknown;
+  try {
+    type = file && JSON.parse(await readFile(file, 'utf8'))?.type;
+  } catch {
+    return;
+  }
+  if (type === 'module') {
+    throw new InvalidInputError(
+      'This project uses ES modules ("type": "module" in package.json), but JavaScript classes are generated for CommonJS. Choose TypeScript: Playwright runs it in JavaScript projects as well.'
+    );
+  }
+}
+
 /** Returns the reason why the generated part of a class cannot be replaced, or null if nothing would get lost. */
 export function findConflict(saved: SavedPage | undefined, source: string | undefined, file: string): string | null {
   if (source === undefined) return null;
@@ -135,6 +153,8 @@ export async function saveToProject(dir: string, result: GeneratorResult): Promi
   const [main] = result.files;
   const written: string[] = [];
   const isNew = !existsSync(path.join(dir, main.path));
+  const { name, language }: SavedPage = JSON.parse(result.files.findLast(({ kind }) => kind === 'state')!.content);
+  await checkModuleType(dir, name, language);
 
   for (const file of withoutExistingComponents(dir, result.files)) {
     // The user may have moved or deleted the example test since

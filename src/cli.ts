@@ -201,7 +201,7 @@ async function runInit(args: string[]) {
   const { configTemplate } = await import('./backend/project-store.js');
   const { path: name, content } = configTemplate();
   const file = path.join(resolveDir(values.project), name);
-  checkMissing([file]);
+  if (existsSync(file)) throw new Error(`${file} already exists`);
   await write(file, content, false);
   console.log(`Created ${file}\nChange the pages in it, then run "${PROGRAM} update".`);
 }
@@ -273,7 +273,7 @@ async function runGenerate(args: string[]) {
   if (invalidUrl) throw new Error(invalidUrl);
 
   const dir = resolveDir(values.project);
-  const { pageFile, readConfig, readSavedComponents, readSavedPage, withoutExistingComponents } = await import('./backend/project-store.js');
+  const { checkModuleType, pageFile, readConfig, readSavedComponents, readSavedPage, withoutExistingComponents } = await import('./backend/project-store.js');
   const config = values.project === undefined ? undefined : await readConfig(dir);
   const settings = { ...config?.defaults, ...readSettings(values, dir) };
   const language = (values.lang ?? config?.language ?? 'typescript') as Language;
@@ -285,6 +285,7 @@ async function runGenerate(args: string[]) {
     }
   }
 
+  if (values.project !== undefined) await checkModuleType(dir, values.name, language);
   const page = await openPage(input, isUrl, settings, dir);
   const previousComponents = values.project === undefined ? undefined : await readSavedComponents(dir, settings);
   const result = generatePageObject(page.html, values.name, language, { pageUrl, settings, previousComponents });
@@ -319,6 +320,9 @@ async function openPage(input: string, isUrl: boolean, settings: PageSettings, d
     // Playwright takes a moment to load and is not needed for files
     const { loadPage } = await import('./backend/render-page.js');
     return loadPage(input, { ...settings, baseDir: dir, parts });
+  }
+  if (input !== '-' && !existsSync(resolveDir(input))) {
+    throw new Error(`There is no file ${input}. If it is an address, start it with http:// or https://`);
   }
   const html = input === '-' ? await text(process.stdin) : await readFile(resolveDir(input), 'utf8');
   if (parts.length === 0) return { html, warnings: [] };

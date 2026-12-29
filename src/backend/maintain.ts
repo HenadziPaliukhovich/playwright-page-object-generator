@@ -236,7 +236,7 @@ interface Source extends Target {
 
 async function checkSource({ name, file, source, language, url, settings, dir }: Source): Promise<PageCheck> {
   const check: PageCheck = { name, file, url, warnings: [], locators: [] };
-  if (!url) return { ...check, error: 'The address of the page is not known. Add it with --url.' };
+  if (!url) return { ...check, error: 'The address of the page is not known. Generate the class again with its address, or use --url on the command line.' };
   const locators = parseLocators(source, language);
   // A page can have all its elements in components
   if (locators.length === 0 && hashOfGeneratedPart(source) === undefined) return { ...check, error: 'No Playwright locators found in this file' };

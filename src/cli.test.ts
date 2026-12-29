@@ -72,6 +72,20 @@ describe('generate command', () => {
     expect(refused.stderr).toContain('already exists. Use --force');
   });
 
+  it('does not add a JavaScript class where it cannot be loaded', () => {
+    writeFileSync(path.join(dir, 'package.json'), '{ "type": "module" }');
+    const args = ['page.html', '--project', '.', '--name', 'LoginPage'];
+
+    const refused = run([...args, '--lang', 'javascript']);
+    expect(refused).toMatchObject({ status: 1, stderr: expect.stringContaining('Choose TypeScript') });
+    expect(existsSync(path.join(dir, 'pages'))).toBe(false);
+    expect(run(args).status).toBe(0);
+  });
+
+  it('says that an address needs http or https', () => {
+    expect(run(['example.com/login', '--name', 'LoginPage']).stderr).toContain('start it with http:// or https://');
+  });
+
   it('does not forget a class that was generated in another language', () => {
     const args = ['page.html', '--project', '.', '--name', 'LoginPage'];
     run(args);
@@ -93,7 +107,7 @@ describe('generate command', () => {
     [['page.html', '--name', 'Page'], 'reserved keyword'],
     [['page.html', '--name', 'LoginPage', '--lang', 'ruby'], 'not supported'],
     [['page.html', 'b.html', '--name', 'LoginPage'], 'Only one HTML file'],
-    [['missing.html', '--name', 'LoginPage'], 'ENOENT'],
+    [['missing.html', '--name', 'LoginPage'], 'There is no file missing.html'],
     [['--name', 'LoginPage'], 'HTML must be a non-empty string'],
     [['page.html', '--name', 'LoginPage', '--unknown'], '--unknown'],
   ])('fails for %j', (args, message) => {
@@ -168,7 +182,9 @@ describe('commands for projects', () => {
   it('create a configuration file once', async () => {
     expect((await start('init')).status).toBe(0);
     expect(JSON.parse(read('page-objects.config.json')).pages).toHaveLength(2);
-    expect((await start('init')).stderr).toContain('already exists');
+    const { stderr } = await start('init');
+    expect(stderr).toContain('already exists');
+    expect(stderr).not.toContain('--force');
     expect((await start('tidy')).stderr).toContain('Unknown command "tidy"');
   });
 });
