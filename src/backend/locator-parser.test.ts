@@ -41,6 +41,18 @@ describe('parseLocators', () => {
     expect(locators[0].line).toBe(7);
   });
 
+  it('applies a comment behind a locator to this line only', () => {
+    const locators = parseLocators(`
+      class Shop {
+        a = this.page.locator('#a'); // page-objects-ignore
+        b = this.page.locator('#b');
+        // page-objects-ignore
+        c = this.page.locator('#c');
+      }`, 'typescript');
+
+    expect(locators.map(({ name, skipped }) => [name, Boolean(skipped)])).toEqual([['a', true], ['b', false], ['c', true]]);
+  });
+
   it('reads handwritten Python classes', () => {
     const locators = parseLocators(`
 class CartPage:

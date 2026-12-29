@@ -1,7 +1,7 @@
 import type { Language, PageSettings } from '../shared/types.js';
 import { closestForm, isSubmitButton, type Form, type FormField } from './forms.js';
 import { EXAMPLE_URL, pythonCase, pythonModuleName, quote, snakeCase } from './code.js';
-import { getAttr, getText, isElement, walk } from './dom.js';
+import { ancestors, getAttr, getText, isElement, walk } from './dom.js';
 import type { ElementInfo, Locators } from './generator.js';
 
 const MAX_VISIBLE_CHECKS = 5;
@@ -223,7 +223,12 @@ function isEnabled(el: ElementInfo): boolean {
 function buildFormTest({ fillName, fields, submitName }: Form, write: Writer): ExampleTest | undefined {
   const values = new Map<FormField, Value>();
   const groups = new Set<string>();
-  fields.filter(({ element }) => isUsable(element) && isEnabled(element)).forEach((field) => {
+  // Filters above a table can hide its rows while the test fills them in, and with them the checkboxes that select a row
+  const isRowCheckbox = ({ element, kind }: FormField) =>
+    kind === 'checkbox' && !closestForm(element) && [...ancestors(element.node)].some(({ tagName }) => tagName === 'tbody');
+  const usable = fields.filter(({ element }) => isUsable(element) && isEnabled(element));
+  const hasOthers = usable.some((field) => !isRowCheckbox(field));
+  usable.filter((field) => !hasOthers || !isRowCheckbox(field)).forEach((field) => {
     const value = getSampleValue(field.element);
     if (value === undefined) return;
     // Only one radio button of a group can be checked

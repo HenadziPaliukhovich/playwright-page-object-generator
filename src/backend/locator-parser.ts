@@ -55,7 +55,9 @@ export function parseLocators(source: string, language: Language): ParsedLocator
     const reader = new Reader(code, start, language);
     const line = code.slice(0, match.index).split('\n').length;
     const name = members.findLast(({ index }) => index < match.index)?.name ?? `line ${line}`;
-    let skipped = lines.slice(Math.max(line - 2, 0), line).some((text) => text.includes(IGNORE)) ? IGNORE : undefined;
+    // A comment behind another locator is only for that one
+    const first = locators.at(-1)?.line === line - 1 ? line - 1 : Math.max(line - 2, 0);
+    let skipped = lines.slice(first, line).some((text) => text.includes(IGNORE)) ? IGNORE : undefined;
     try {
       reader.readChain();
     } catch (error) {

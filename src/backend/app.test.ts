@@ -130,6 +130,14 @@ describe('project', () => {
     });
   });
 
+  it('does not add a JavaScript class to a project with ES modules', async () => {
+    writeFileSync(path.join(dir, 'package.json'), '{ "type": "module" }');
+    const body = { html: '<button>Go</button>', className: 'ModulePage' };
+
+    expect(await post('/project/save', { ...body, language: 'javascript' }, withProject)).toMatchObject({ status: 400, body: { error: expect.stringContaining('ES modules') } });
+    expect((await post('/project/save', body, withProject)).status).toBe(200);
+  });
+
   it('does not overwrite files of the user', async () => {
     writeFileSync(path.join(dir, 'pages/OwnPage.ts'), 'mine');
     expect((await post('/project/save', { ...request, className: 'OwnPage' }, withProject)).body.error).toContain('no generated part');
