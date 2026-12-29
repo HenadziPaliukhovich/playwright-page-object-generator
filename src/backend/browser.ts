@@ -1,7 +1,8 @@
 import { createRequire } from 'node:module';
 import { chromium, type Browser, type LaunchOptions } from 'playwright';
 
-const LAUNCH_TIMEOUT_MS = 10_000;
+// The first start after the installation can take long, for example in a container
+const LAUNCH_TIMEOUT_MS = 30_000;
 
 export class BrowserUnavailableError extends Error {}
 

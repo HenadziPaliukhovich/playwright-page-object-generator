@@ -17,6 +17,7 @@
 - The example test does not select table rows that the filters of the page have hidden.
 - JavaScript classes are not added to a project with ES modules, where they cannot be loaded.
 - `page-objects-ignore` behind a locator no longer keeps the locator in the next line from being checked.
+- The browser has 30 seconds to start instead of 10, which the first start in a container can need.
 - Clearer messages for a second `init`, an address without `https://`, and a class without an address.
 
 ## 1.0.0
